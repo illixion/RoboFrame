@@ -50,6 +50,7 @@ What this client deliberately does NOT do:
   - Carry a 5+ image prefetch buffer (Pi 3 OOMs).
 """
 
+import datetime
 import io
 import json
 import logging
@@ -760,6 +761,7 @@ class Kiosk:
         self.toasts_lock = threading.Lock()
         self.sensors = {}                # entity -> {name, value, stale}
         self.sensors_lock = threading.Lock()
+        self.weather = None              # latest `weather` frame payload
         self.base_surface = None
         self._overlay_dirty = False
         self._last_clock_str = ""        # forces recomposite when the
@@ -949,6 +951,9 @@ class Kiosk:
                 self.tag_lists_count = len(p)
         elif action == "update":
             self._on_sensor_update(msg.get("payload") or {})
+        elif action == "weather":
+            self.weather = msg.get("payload") or None
+            self._overlay_dirty = True
         elif action == "playVideo":
             url = (msg.get("payload") or {}).get("url")
             if url:
@@ -1162,6 +1167,60 @@ class Kiosk:
                                         "value": f"{state}{unit}",
                                         "sort": name, "stale": False}
         self._overlay_dirty = True
+
+    # -- weather widget (`weather` frames) ----------------------------------
+
+    WEATHER_EMOJI = {
+        "sunny": "☀️", "clear-night": "🌙", "partlycloudy": "⛅", "cloudy": "☁️",
+        "fog": "🌫️", "rainy": "🌦️", "pouring": "🌧️", "snowy": "🌨️",
+        "snowy-rainy": "🌨️", "hail": "🌨️", "lightning": "🌩️",
+        "lightning-rainy": "⛈️", "windy": "💨", "windy-variant": "💨",
+        "exceptional": "⚠️",
+    }
+
+    @staticmethod
+    def _weather_degrees(value, unit=""):
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return "—"
+        return f"{int(round(value))}{unit}"
+
+    @classmethod
+    def weather_lines(cls, payload, cells=5):
+        """Text lines for the weather box: conditions, feels-like, and a
+        strip of the next hours (days when there is no hourly forecast).
+        Mirrors public/modules/weather.js and swift-kiosk's weatherLines.
+        """
+        if not payload or not payload.get("available", True):
+            return ["❗ Weather unavailable"]
+        condition = payload.get("condition") or "unknown"
+        unit = (payload.get("units") or {}).get("temperature") or ""
+        title = "Partly cloudy" if condition == "partlycloudy" \
+            else condition.replace("-", " ").capitalize()
+        emoji = cls.WEATHER_EMOJI.get(condition, "🌡️")
+        lines = [f"{emoji} {cls._weather_degrees(payload.get('temperature'), unit)}  {title}"]
+        if payload.get("apparentTemperature") is not None:
+            lines.append("Feels like "
+                         + cls._weather_degrees(payload.get("apparentTemperature"), unit))
+        forecast = payload.get("forecast") or {}
+        hourly = bool(forecast.get("hourly"))
+        rows = (forecast.get("hourly") if hourly else forecast.get("daily")) or []
+        parts = []
+        for row in rows[:cells]:
+            try:
+                when = datetime.datetime.fromisoformat(
+                    str(row.get("datetime")).replace("Z", "+00:00")).astimezone()
+            except ValueError:
+                continue
+            label = when.strftime("%Hh") if hourly else when.strftime("%a")
+            part = (f"{label} {cls.WEATHER_EMOJI.get(row.get('condition'), '🌡️')} "
+                    f"{cls._weather_degrees(row.get('temperature'), '°')}")
+            chance = row.get("precipitationProbability")
+            if isinstance(chance, (int, float)) and chance >= 20:
+                part += f" {int(round(chance))}%"
+            parts.append(part)
+        if parts:
+            lines.append("   ".join(parts))
+        return lines
 
     # -- mixed-font (text + color emoji) rendering --------------------------
 
@@ -1689,8 +1748,8 @@ class Kiosk:
     # Effect videos (playVideo) deliberately get no overlays — an effect
     # covers the whole screen, matching the web kiosk's stacking.
 
-    MPV_OV_CLOCK, MPV_OV_DATE, MPV_OV_SENSORS, MPV_OV_TOASTS = 0, 1, 2, 3
-    MPV_OV_SLOTS = (0, 1, 2, 3)
+    MPV_OV_CLOCK, MPV_OV_DATE, MPV_OV_SENSORS, MPV_OV_TOASTS, MPV_OV_WEATHER = 0, 1, 2, 3, 4
+    MPV_OV_SLOTS = (0, 1, 2, 3, 4)
 
     @staticmethod
     def _overlay_path(slot):
@@ -1792,6 +1851,15 @@ class Kiosk:
                 return None, None
             return box, self._box_pos(box.get_size(), "tr")
 
+        weather_lines = self.weather_lines(self.weather) if self.weather else []
+
+        def weather_box():
+            box = self._box_surface([self._render_mixed(line, self.sensor_font, (222, 222, 222))
+                                     for line in weather_lines])
+            if box is None:
+                return None, None
+            return box, self._box_pos(box.get_size(), "tl")
+
         def toasts_box():
             stack = self._toast_stack_surface(active_toasts)
             if stack is None:
@@ -1802,6 +1870,7 @@ class Kiosk:
             (self.MPV_OV_CLOCK, clock_str, clock_box),
             (self.MPV_OV_DATE, date_str, date_box),
             (self.MPV_OV_SENSORS, sensors_key, sensors_box),
+            (self.MPV_OV_WEATHER, tuple(weather_lines), weather_box),
             (self.MPV_OV_TOASTS, tuple(id(s) for s, _, _ in active_toasts), toasts_box),
         )
         try:
@@ -2169,6 +2238,11 @@ class Kiosk:
             text = f"{prefix}{e['name']}: {e['value']}"
             sensor_lines.append(self._render_mixed(text, self.sensor_font, (222, 222, 222)))
         self._draw_box(sensor_lines, "tr")
+
+        # 3b. weather (top-left)
+        if self.weather:
+            self._draw_box([self._render_mixed(line, self.sensor_font, (222, 222, 222))
+                            for line in self.weather_lines(self.weather)], "tl")
 
         # 4. toasts (top-right, on top of sensors — matches the web kiosk's
         # z-index stacking). Stagger downward from the top.
