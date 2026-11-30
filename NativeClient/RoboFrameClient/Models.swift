@@ -23,6 +23,7 @@ struct RoboFrameProfile: Codable, Identifiable, Equatable {
     var modTags: [String] = []
     var showClock = true
     var showSensors = true
+    var showWeather = true
     var webPageURL = ""
     var webTransparentBackground = false
     var webAutoRefreshInterval: Double = 0
@@ -44,7 +45,7 @@ struct RoboFrameProfile: Codable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, savedDate, name, mode, endpoint, deviceId, accessToken, interval, modTags
-        case showClock, showSensors, webPageURL, webTransparentBackground, webAutoRefreshInterval, slideshow3DMode
+        case showClock, showSensors, showWeather, webPageURL, webTransparentBackground, webAutoRefreshInterval, slideshow3DMode
         case useAspectRatio, enableKenBurns, enableDynamicBrightness, transparentBackground, textSize
         case maxImageResolution2D, maxImageResolution3D
     }
@@ -64,6 +65,7 @@ struct RoboFrameProfile: Codable, Identifiable, Equatable {
         modTags = try values.decodeIfPresent([String].self, forKey: .modTags) ?? []
         showClock = try values.decodeIfPresent(Bool.self, forKey: .showClock) ?? true
         showSensors = try values.decodeIfPresent(Bool.self, forKey: .showSensors) ?? true
+        showWeather = try values.decodeIfPresent(Bool.self, forKey: .showWeather) ?? true
         webPageURL = try values.decodeIfPresent(String.self, forKey: .webPageURL) ?? ""
         webTransparentBackground = try values.decodeIfPresent(Bool.self, forKey: .webTransparentBackground) ?? false
         webAutoRefreshInterval = try values.decodeIfPresent(Double.self, forKey: .webAutoRefreshInterval) ?? 0

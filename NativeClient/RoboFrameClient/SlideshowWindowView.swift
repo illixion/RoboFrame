@@ -60,6 +60,11 @@ struct SlideshowWindowView: View {
                     .liftedOverAIDepth(isAIDepth)
             }
 
+            if model.displayShowWeather, let weather = model.weather {
+                WeatherOverlayView(weather: weather, scale: model.profile.textSize)
+                    .liftedOverAIDepth(isAIDepth)
+            }
+
             if let toast = model.toastMessage {
                 toastOverlay(toast)
                     .liftedOverAIDepth(isAIDepth)

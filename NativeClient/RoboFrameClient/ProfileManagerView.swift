@@ -658,6 +658,7 @@ struct ProfileManagerView: View {
 
             Toggle("Show Clock", isOn: $editingProfile.showClock)
             Toggle("Show Sensors", isOn: $editingProfile.showSensors)
+            Toggle("Show Weather", isOn: $editingProfile.showWeather)
             Toggle("Fit to Window Aspect Ratio", isOn: $editingProfile.useAspectRatio)
             Toggle("Ken Burns Effect", isOn: $editingProfile.enableKenBurns)
             Toggle("Dynamic Brightness", isOn: $editingProfile.enableDynamicBrightness)

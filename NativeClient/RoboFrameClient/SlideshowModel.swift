@@ -26,6 +26,8 @@ final class SlideshowModel {
     private(set) var tagLists: [[String]] = []
     private(set) var currentList = 0
     private(set) var sensors: [String: RoboFrameSensorReading] = [:]
+    /// The server's weather feed; nil until it sends one (no weather entity configured).
+    private(set) var weather: RoboFrameWeather?
     private(set) var alert: RoboFrameAlert?
     private(set) var effectVideoURL: URL?
     private(set) var audioPlayer: AVPlayer?
@@ -106,6 +108,10 @@ final class SlideshowModel {
     var displayShowSensors: Bool {
         get { engine.displaySettings.showSensors }
         set { updateDisplaySettings { $0.showSensors = newValue }; profile.showSensors = newValue; persistConfig() }
+    }
+    var displayShowWeather: Bool {
+        get { profile.showWeather }
+        set { profile.showWeather = newValue; persistConfig() }
     }
     var displayUseAspectRatio: Bool {
         get { engine.displaySettings.useAspectRatio }
@@ -211,6 +217,8 @@ final class SlideshowModel {
             return
         }
         self.connection = connection
+        // A window opened on a live connection missed the server's replay.
+        weather = connection.weather
         handlers.onMessage = { [weak self] message in self?.handle(message) }
         handlers.onConnected = { [weak self] in self?.sendSlideshowConfig() }
         reportScene(active: true)
@@ -306,6 +314,7 @@ final class SlideshowModel {
             reportedReadyID = nil
         case .tagLists(let lists): tagLists = lists
         case .sensor(let reading): sensors[reading.id] = reading
+        case .weather(let latest): weather = latest
         case .alert(let alert): self.alert = alert
         case .dismissAlert: alert = nil
         case .playVideo(let url): effectVideoURL = url

@@ -101,6 +101,7 @@ struct SlideshowAdjustmentsPopover: View {
 
             Toggle("Show Clock", isOn: $model.displayShowClock)
             Toggle("Show Sensors", isOn: $model.displayShowSensors)
+            if model.weather != nil { Toggle("Show Weather", isOn: $model.displayShowWeather) }
             Toggle("Ken Burns Effect", isOn: $model.displayEnableKenBurns)
             Toggle("Dynamic Brightness", isOn: $model.displayEnableDynamicBrightness)
             Toggle("Transparent Background", isOn: $model.displayTransparentBackground)
