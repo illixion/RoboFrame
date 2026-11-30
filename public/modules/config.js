@@ -20,7 +20,7 @@ urlParams.forEach((value, key) => { urlValues[key.toLowerCase()] = value; });
 export const SETTINGS_STORAGE_KEY = 'roboframe.settings';
 export const PANEL_KEYS = new Set([
     'delay', 'static', 'fit', 'blurbg',
-    'noclock', 'nosensors', 'nobutton', 'nobg', 'top-offset',
+    'noclock', 'nosensors', 'noweather', 'nobutton', 'nobg', 'top-offset',
     'bright', 'convert', 'lowmem', 'wallpaper', 'ratio', 'width', 'height',
     'nightlight', 'nightlightstart', 'nightlightend',
     'opacity', 'list',

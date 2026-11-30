@@ -45,6 +45,8 @@ public final class RoboFrameSessionHandlers {
 public final class RoboFrameConnection {
     /// Home Assistant sensors the server forwards, by entity id.
     public private(set) var sensors: [String: RoboFrameSensorReading] = [:]
+    /// The latest `weather` frame, when the server has a weather entity.
+    public private(set) var weather: RoboFrameWeather?
 
     /// Mirrors the transport, plus the promotion to `.ready` declared here.
     public private(set) var state: RAVEConnectionState = .idle
@@ -282,6 +284,9 @@ public final class RoboFrameConnection {
             }
             sensors[reading.entityId] = reading
             broadcast(.sensor(reading))
+        case .weather(let latest):
+            weather = latest
+            broadcast(message)
         default:
             broadcast(message)
         }

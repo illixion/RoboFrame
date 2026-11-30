@@ -81,6 +81,41 @@ struct RoboFrameDecodingTests {
             == .sensor(RoboFrameSensorReading(entityId: "sensor.t", state: "12.4", friendlyName: "Outdoor", unit: "°C")))
     }
 
+    @Test("Weather frame carries conditions and both forecast lists")
+    func weather() throws {
+        let frame = #"""
+        {"action":"weather","payload":{"entity":"weather.home","name":"Home","available":true,
+         "condition":"partlycloudy","temperature":12.4,"apparentTemperature":null,"humidity":71,
+         "units":{"temperature":"°C","windSpeed":"km/h"},
+         "forecast":{"hourly":[{"datetime":"2026-11-30T10:00:00.000Z","condition":"cloudy","temperature":12,
+                                "precipitationProbability":20,"isDaytime":null}],
+                     "daily":[{"datetime":"2026-12-01T12:00:00+00:00","condition":"rainy","temperature":13,"templow":8}]}}}
+        """#
+        guard case .message(.weather(let weather))? = RoboFrameFrames.decode(frame)?.kind else {
+            Issue.record("not a weather frame"); return
+        }
+        #expect(weather.entityId == "weather.home")
+        #expect(weather.condition == "partlycloudy")
+        #expect(weather.temperature == 12.4)
+        #expect(weather.apparentTemperature == nil)
+        #expect(weather.units.temperature == "°C")
+        #expect(weather.units.pressure == "")
+        #expect(weather.hourly.count == 1)
+        #expect(weather.hourly[0].rainChance == 20)
+        #expect(weather.daily[0].low == 8)
+        #expect(weather.compactForecast.isHourly)
+        #expect(weather.formatted(weather.temperature) == "12°C")
+        #expect(weather.formatted(nil) == "—")
+        #expect(RoboFrameWeather.title("partlycloudy") == "Partly cloudy")
+        #expect(RoboFrameWeather.title("lightning-rainy") == "Lightning rainy")
+    }
+
+    @Test("A weather frame with an unparseable forecast date is dropped, not half-applied")
+    func weatherBadDate() {
+        let frame = #"{"action":"weather","payload":{"entity":"weather.home","forecast":{"daily":[{"datetime":"soon"}]}}}"#
+        #expect(RoboFrameFrames.decode(frame)?.kind == nil)
+    }
+
     @Test("Liveness frames, unknown actions and non-frames")
     func controlFrames() {
         #expect(RoboFrameFrames.decode(#"{"action":"ping"}"#)?.kind == .ping)

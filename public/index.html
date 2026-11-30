@@ -166,6 +166,30 @@
 
     #sensors:not(:empty) { display: block; }
 
+    #weather {
+      position: fixed;
+      top: 0;
+      left: 0;
+      padding: 12px 16px;
+      margin: 10px;
+      background-color: rgba(0, 0, 0, 0.7);
+      color: #dedede;
+      z-index: 10;
+      border-radius: 10px;
+      font-size: 14pt;
+    }
+
+    #weather[hidden] { display: none; }
+    .weather-now { display: flex; align-items: center; gap: 14px; }
+    .weather-now-icon { font-size: 44pt; line-height: 1; }
+    .weather-now-temp { font-size: 36pt; font-weight: 200; }
+    .weather-sub { color: #9a9a9a; font-size: 11pt; }
+    .weather-strip { display: flex; gap: 10px; margin-top: 10px; }
+    .weather-cell { text-align: center; min-width: 52px; }
+    .weather-when, .weather-low { color: #9a9a9a; font-size: 10pt; }
+    .weather-icon { font-size: 20pt; }
+    .weather-rain { color: #6ec6ff; font-size: 10pt; }
+
     #toast-container {
       position: fixed;
       top: 20px;
@@ -770,6 +794,7 @@
   <time id="clock"></time>
   <time id="date"></time>
   <div id="sensors"></div>
+  <div id="weather" hidden></div>
   <div id="toast-container"></div>
   <button class="toggle-button" onmousedown="this.blur()" onclick="toggleIframe()">🏠</button>
   <button class="block-picture-button" onmousedown="this.blur()" onclick="blockPost()">🛑</button>

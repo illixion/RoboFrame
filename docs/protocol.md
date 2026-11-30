@@ -701,6 +701,42 @@ Forwarded HA sensor reading (filtered by `HA_FILTER_ENTITIES`).
 }}
 ```
 
+### `weather`
+Weather widget feed, sent when `server.ha.weatherEntity` names a Home Assistant
+`weather.*` entity (env `HA_WEATHER_ENTITY`). One frame carries current
+conditions plus forecasts; it is sent whenever the entity's state changes and
+after each forecast refresh (every 15 minutes), and the latest one is replayed
+to a client on connect. Numbers are in the entity's own units (`units`);
+formatting is the client's job. Missing readings are `null`. `condition` is
+HA's weather condition string (`sunny`, `clear-night`, `partlycloudy`, `rainy`,
+`snowy`, `lightning-rainy`, ...); `forecast` holds only the kinds the entity
+supports (`hourly`: next 24, `daily`: next 7), ordered by time.
+
+```json
+{ "action": "weather", "payload": {
+  "entity": "weather.home", "name": "Home", "available": true,
+  "condition": "partlycloudy",
+  "temperature": 12.4, "apparentTemperature": 10.9, "humidity": 71,
+  "windSpeed": 14.8, "windGustSpeed": 31.0, "uvIndex": 1.2,
+  "pressure": 1009.3, "visibility": 24.1,
+  "units": { "temperature": "°C", "windSpeed": "km/h", "pressure": "hPa",
+             "visibility": "km", "precipitation": "mm" },
+  "attribution": "Weather forecast from met.no",
+  "updatedAt": "2026-11-30T09:12:44+00:00",
+  "forecastFetchedAt": "2026-11-30T09:10:02.311Z",
+  "forecast": {
+    "hourly": [{ "datetime": "2026-11-30T10:00:00.000Z", "condition": "cloudy",
+                 "temperature": 12.0, "templow": null,
+                 "precipitationProbability": 20, "precipitation": 0,
+                 "isDaytime": null }],
+    "daily": [{ "datetime": "2026-11-30T12:00:00.000Z", "condition": "rainy",
+                "temperature": 13.0, "templow": 8.0,
+                "precipitationProbability": 80, "precipitation": 4.2,
+                "isDaytime": null }]
+  }
+}}
+```
+
 ### `searchEmpty`
 Channel-scoped notification fired when a refill returns zero rows for a
 non-empty tag query — typically a typo'd `setModTags` or an unsatisfiable

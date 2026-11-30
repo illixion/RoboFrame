@@ -163,6 +163,214 @@ public struct RoboFrameSensorReading: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The weather widget's feed (`weather`): one Home Assistant weather entity's
+/// conditions and forecasts. Numbers are in `units`; clients format them.
+public struct RoboFrameWeather: Equatable, Sendable, Decodable {
+    public struct Units: Equatable, Sendable, Decodable {
+        public var temperature = ""
+        public var windSpeed = ""
+        public var pressure = ""
+        public var visibility = ""
+        public var precipitation = ""
+
+        public init(temperature: String = "", windSpeed: String = "", pressure: String = "", visibility: String = "", precipitation: String = "") {
+            self.temperature = temperature
+            self.windSpeed = windSpeed
+            self.pressure = pressure
+            self.visibility = visibility
+            self.precipitation = precipitation
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            temperature = try values.decodeIfPresent(String.self, forKey: .temperature) ?? ""
+            windSpeed = try values.decodeIfPresent(String.self, forKey: .windSpeed) ?? ""
+            pressure = try values.decodeIfPresent(String.self, forKey: .pressure) ?? ""
+            visibility = try values.decodeIfPresent(String.self, forKey: .visibility) ?? ""
+            precipitation = try values.decodeIfPresent(String.self, forKey: .precipitation) ?? ""
+        }
+
+        private enum CodingKeys: String, CodingKey { case temperature, windSpeed, pressure, visibility, precipitation }
+    }
+
+    public struct Forecast: Equatable, Sendable, Identifiable, Decodable {
+        public var date: Date
+        public var condition: String
+        public var temperature: Double?
+        public var low: Double?
+        public var rainChance: Double?
+        public var precipitation: Double?
+        public var isDaytime: Bool?
+        public var id: Date { date }
+
+        public init(date: Date, condition: String, temperature: Double? = nil, low: Double? = nil,
+                    rainChance: Double? = nil, precipitation: Double? = nil, isDaytime: Bool? = nil) {
+            self.date = date
+            self.condition = condition
+            self.temperature = temperature
+            self.low = low
+            self.rainChance = rainChance
+            self.precipitation = precipitation
+            self.isDaytime = isDaytime
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let raw = try values.decode(String.self, forKey: .datetime)
+            guard let parsed = RoboFrameWeather.date(from: raw) else {
+                throw DecodingError.dataCorruptedError(forKey: .datetime, in: values, debugDescription: "Not an ISO 8601 date: \(raw)")
+            }
+            date = parsed
+            condition = try values.decodeIfPresent(String.self, forKey: .condition) ?? "unknown"
+            temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
+            low = try values.decodeIfPresent(Double.self, forKey: .templow)
+            rainChance = try values.decodeIfPresent(Double.self, forKey: .precipitationProbability)
+            precipitation = try values.decodeIfPresent(Double.self, forKey: .precipitation)
+            isDaytime = try values.decodeIfPresent(Bool.self, forKey: .isDaytime)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case datetime, condition, temperature, templow, precipitationProbability, precipitation, isDaytime
+        }
+    }
+
+    public var entityId: String
+    public var name: String
+    /// HA reported the entity `unavailable` (or has not reported it yet).
+    public var isAvailable: Bool
+    public var condition: String
+    public var temperature: Double?
+    public var apparentTemperature: Double?
+    public var humidity: Double?
+    public var windSpeed: Double?
+    public var windGustSpeed: Double?
+    public var uvIndex: Double?
+    public var pressure: Double?
+    public var visibility: Double?
+    public var units: Units
+    public var attribution: String?
+    public var hourly: [Forecast]
+    public var daily: [Forecast]
+
+    public init(entityId: String, name: String, isAvailable: Bool = true, condition: String, temperature: Double? = nil,
+                apparentTemperature: Double? = nil, humidity: Double? = nil, windSpeed: Double? = nil,
+                windGustSpeed: Double? = nil, uvIndex: Double? = nil, pressure: Double? = nil, visibility: Double? = nil,
+                units: Units = Units(), attribution: String? = nil, hourly: [Forecast] = [], daily: [Forecast] = []) {
+        self.entityId = entityId
+        self.name = name
+        self.isAvailable = isAvailable
+        self.condition = condition
+        self.temperature = temperature
+        self.apparentTemperature = apparentTemperature
+        self.humidity = humidity
+        self.windSpeed = windSpeed
+        self.windGustSpeed = windGustSpeed
+        self.uvIndex = uvIndex
+        self.pressure = pressure
+        self.visibility = visibility
+        self.units = units
+        self.attribution = attribution
+        self.hourly = hourly
+        self.daily = daily
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        entityId = try values.decode(String.self, forKey: .entity)
+        name = try values.decodeIfPresent(String.self, forKey: .name) ?? entityId
+        isAvailable = try values.decodeIfPresent(Bool.self, forKey: .available) ?? true
+        condition = try values.decodeIfPresent(String.self, forKey: .condition) ?? "unknown"
+        temperature = try values.decodeIfPresent(Double.self, forKey: .temperature)
+        apparentTemperature = try values.decodeIfPresent(Double.self, forKey: .apparentTemperature)
+        humidity = try values.decodeIfPresent(Double.self, forKey: .humidity)
+        windSpeed = try values.decodeIfPresent(Double.self, forKey: .windSpeed)
+        windGustSpeed = try values.decodeIfPresent(Double.self, forKey: .windGustSpeed)
+        uvIndex = try values.decodeIfPresent(Double.self, forKey: .uvIndex)
+        pressure = try values.decodeIfPresent(Double.self, forKey: .pressure)
+        visibility = try values.decodeIfPresent(Double.self, forKey: .visibility)
+        units = try values.decodeIfPresent(Units.self, forKey: .units) ?? Units()
+        attribution = try values.decodeIfPresent(String.self, forKey: .attribution)
+        let forecast = try values.decodeIfPresent(ForecastLists.self, forKey: .forecast)
+        hourly = forecast?.hourly ?? []
+        daily = forecast?.daily ?? []
+    }
+
+    /// Hourly rows when the entity has them, else daily: what a compact strip shows.
+    public var compactForecast: (rows: [Forecast], isHourly: Bool) {
+        hourly.isEmpty ? (daily, false) : (hourly, true)
+    }
+
+    /// `temperature` rounded and suffixed with the unit, or an em dash.
+    public func formatted(_ value: Double?, unit: String? = nil) -> String {
+        guard let value, value.isFinite else { return "—" }
+        return String(Int(value.rounded())) + (unit ?? units.temperature)
+    }
+
+    /// HA's weather condition as words.
+    public static func title(_ condition: String) -> String {
+        if condition == "partlycloudy" { return "Partly cloudy" }
+        let words = condition.replacingOccurrences(of: "-", with: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// HA's weather condition as an SF Symbol name.
+    public static func symbol(_ condition: String) -> String {
+        switch condition {
+        case "sunny": "sun.max.fill"
+        case "clear-night": "moon.stars.fill"
+        case "partlycloudy": "cloud.sun.fill"
+        case "cloudy": "cloud.fill"
+        case "fog": "cloud.fog.fill"
+        case "rainy": "cloud.rain.fill"
+        case "pouring": "cloud.heavyrain.fill"
+        case "snowy": "cloud.snow.fill"
+        case "snowy-rainy": "cloud.sleet.fill"
+        case "hail": "cloud.hail.fill"
+        case "lightning", "lightning-rainy": "cloud.bolt.rain.fill"
+        case "windy", "windy-variant": "wind"
+        case "exceptional": "exclamationmark.triangle.fill"
+        default: "cloud.sun.fill"
+        }
+    }
+
+    /// HA's weather condition as an emoji, for clients that draw text.
+    public static func emoji(_ condition: String) -> String {
+        switch condition {
+        case "sunny": "☀️"
+        case "clear-night": "🌙"
+        case "partlycloudy": "⛅"
+        case "cloudy": "☁️"
+        case "fog": "🌫️"
+        case "rainy": "🌦️"
+        case "pouring": "🌧️"
+        case "snowy", "snowy-rainy", "hail": "🌨️"
+        case "lightning": "🌩️"
+        case "lightning-rainy": "⛈️"
+        case "windy", "windy-variant": "💨"
+        case "exceptional": "⚠️"
+        default: "🌡️"
+        }
+    }
+
+    static func date(from raw: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
+    }
+
+    private struct ForecastLists: Decodable {
+        let hourly: [Forecast]?
+        let daily: [Forecast]?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case entity, name, available, condition, temperature, apparentTemperature, humidity
+        case windSpeed, windGustSpeed, uvIndex, pressure, visibility, units, attribution, forecast
+    }
+}
+
 /// A `showText` effect: a full-screen message, optionally with an image.
 public struct RoboFrameAlert: Equatable, Sendable {
     public let text: String
@@ -197,6 +405,8 @@ public enum RoboFrameMessage: Equatable, Sendable {
     case tagLists([[String]])
     case currentTagList(Int)
     case sensor(RoboFrameSensorReading)
+    /// The weather widget's conditions and forecasts.
+    case weather(RoboFrameWeather)
     case alert(RoboFrameAlert)
     case dismissAlert
     case playVideo(URL)

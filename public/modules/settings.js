@@ -53,6 +53,7 @@ const SECTIONS = [
         fields: [
             { key: 'noclock', label: 'Clock and date', type: 'toggle', invert: true, default: '0' },
             { key: 'nosensors', label: 'Sensor readout', type: 'toggle', invert: true, default: '0' },
+            { key: 'noweather', label: 'Weather widget', hint: 'Needs a weather entity set up on the server.', type: 'toggle', invert: true, default: '0' },
             { key: 'nobutton', label: 'Corner buttons', hint: 'Without them, open settings with O or a long press on the photo.', type: 'toggle', invert: true, default: '0' },
             { key: 'nobg', label: 'Transparent page background', type: 'toggle', default: '0' },
             { key: 'top-offset', label: 'Top offset', hint: 'Room for a notch or TV overscan.', type: 'stepper', min: 0, max: 400, step: 2, unit: 'px', default: '0' },

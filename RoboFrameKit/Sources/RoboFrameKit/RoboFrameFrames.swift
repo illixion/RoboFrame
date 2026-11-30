@@ -78,6 +78,8 @@ public enum RoboFrameFrames {
                 deviceClass: update.attributes?.deviceClass,
                 isUnavailable: update.state == "unavailable"
             )))
+        case "weather":
+            return message(.weather(try payload(RoboFrameWeather.self, data, decoder)))
         case "showText":
             let alert = try payload(ShowTextPayload.self, data, decoder)
             return message(.alert(RoboFrameAlert(

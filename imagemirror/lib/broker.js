@@ -25,6 +25,7 @@ const WebSocket = require('ws');
 const { pickEnv, loadConfig } = require('@roboframe/shared');
 const { createOrchestrator } = require('./orchestrator');
 const { createMqttBridge } = require('./mqtt-bridge');
+const { buildWeatherPayload, supportedForecasts } = require('./weather');
 
 function setupBroker({ server, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, expandBlockedTags }) {
     const srv = config.server || {};
@@ -66,6 +67,10 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
     const HA_URL = pickEnv('HA_URL', ha.url, '');
     const HA_TOKEN = pickEnv('HA_TOKEN', ha.token, '');
     const HA_FILTER_ENTITIES = pickEnv('HA_FILTER_ENTITIES', ha.filterEntities, [], { type: 'csv' });
+    // A `weather.*` entity to publish as the `weather` frame (conditions plus
+    // hourly/daily forecasts). Empty disables the widget feed.
+    const HA_WEATHER_ENTITY = pickEnv('HA_WEATHER_ENTITY', ha.weatherEntity, '');
+    const WEATHER_FORECAST_REFRESH_MS = 15 * 60 * 1000;
 
     // HA WebSocket subscription is auto-enabled when both URL and token are
     // present and used only to forward sensor state changes (see HA_FILTER_ENTITIES)
@@ -97,6 +102,7 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
     // both the orchestrator pause/resume and the HA motion publish.
     const visibilityStates = {};
     const haStates = {};                   // entity_id → last `update` message
+    let weatherMessage = null;             // last `weather` frame, replayed like haStates
     const deviceWs = new Map();            // deviceId → ws (most recent kiosk for that ID)
     const wsDeviceIds = new WeakMap();     // ws → Set<deviceId> claimed by this ws
     const deviceRefcount = new Map();      // deviceId → count of live ws that have claimed it
@@ -339,6 +345,7 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
         if (message.action === 'update' && message.payload?.entity) {
             haStates[message.payload.entity] = message;
         }
+        if (message.action === 'weather') weatherMessage = message;
         wss.clients.forEach((client) => {
             if (client.readyState === WebSocket.OPEN && client !== except) {
                 client.send(data);
@@ -474,6 +481,7 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
             for (const entity in haStates) {
                 ws.send(JSON.stringify(haStates[entity]));
             }
+            if (weatherMessage) ws.send(JSON.stringify(weatherMessage));
         }, 2000);
 
         ws.on('close', () => {
@@ -575,6 +583,7 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
                 for (const entityId in haStates) {
                     ws.send(JSON.stringify(haStates[entityId]));
                 }
+                if (weatherMessage) ws.send(JSON.stringify(weatherMessage));
 
             } else if (action === 'visibility') {
                 // Home-location telemetry ONLY — drives the HA motion sensor.
@@ -860,6 +869,58 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
     let haHeartbeatTimer = null;
     let haDisabled = false; // set on auth_invalid — a bad token won't fix itself on retry
 
+    // Weather widget: the entity's last state plus forecasts fetched through
+    // HA's response-bearing `weather.get_forecasts` action.
+    const haPending = new Map();            // command id → { resolve, timer }
+    let weatherState = null;
+    let weatherForecasts = {};
+    let weatherForecastAt = null;
+    let weatherTimer = null;
+
+    function publishWeather() {
+        if (!HA_WEATHER_ENTITY) return;
+        broadcast({
+            action: 'weather',
+            payload: buildWeatherPayload(HA_WEATHER_ENTITY, weatherState, weatherForecasts, weatherForecastAt),
+        });
+    }
+
+    function haCommand(socket, command, timeoutMs = 20000) {
+        return new Promise((resolve, reject) => {
+            if (socket.readyState !== WebSocket.OPEN) return reject(new Error('HA socket closed'));
+            const id = haMessageId++;
+            const timer = setTimeout(() => { haPending.delete(id); reject(new Error('HA command timed out')); }, timeoutMs);
+            haPending.set(id, { resolve, reject, timer });
+            socket.send(JSON.stringify({ id, ...command }));
+        });
+    }
+
+    async function refreshWeatherForecasts() {
+        const socket = haSocket;
+        if (!HA_WEATHER_ENTITY || !weatherState || !socket || socket.readyState !== WebSocket.OPEN) return;
+        const next = {};
+        for (const kind of supportedForecasts(weatherState.attributes)) {
+            try {
+                const result = await haCommand(socket, {
+                    type: 'call_service', domain: 'weather', service: 'get_forecasts',
+                    target: { entity_id: HA_WEATHER_ENTITY },
+                    service_data: { type: kind }, return_response: true,
+                });
+                const rows = result?.response?.[HA_WEATHER_ENTITY]?.forecast;
+                if (Array.isArray(rows)) next[kind] = rows;
+            } catch (err) {
+                console.warn(`[weather] ${kind} forecast request failed: ${err.message}`);
+            }
+        }
+        // Keep the previous rows for a kind that failed; an empty fetch is
+        // not worth wiping a good forecast for.
+        if (Object.keys(next).length) {
+            weatherForecasts = { ...weatherForecasts, ...next };
+            weatherForecastAt = new Date().toISOString();
+        }
+        publishWeather();
+    }
+
     const HA_PING_INTERVAL_MS = 25000;
     const HA_PONG_TIMEOUT_MS = 10000;
     const HA_RECONNECT_MIN_MS = 2000;
@@ -899,7 +960,21 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
                 haSocket.send(JSON.stringify({ id: haGetStatesId, type: 'get_states' }));
                 return;
             }
+            if (message.type === 'result' && haPending.has(message.id)) {
+                const pending = haPending.get(message.id);
+                haPending.delete(message.id);
+                clearTimeout(pending.timer);
+                if (message.success) pending.resolve(message.result);
+                else pending.reject(new Error(message.error?.message || 'HA command failed'));
+                return;
+            }
             if (message.type === 'result' && message.id === haGetStatesId && Array.isArray(message.result)) {
+                const weather = HA_WEATHER_ENTITY && message.result.find((s) => s?.entity_id === HA_WEATHER_ENTITY);
+                if (weather) {
+                    weatherState = weather;
+                    publishWeather();
+                    refreshWeatherForecasts();
+                }
                 for (const s of message.result) {
                     if (!s?.entity_id) continue;
                     if (HA_FILTER_ENTITIES.length === 0 || !HA_FILTER_ENTITIES.includes(s.entity_id)) continue;
@@ -917,6 +992,12 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
             if (message.type === 'event' && message.event?.data?.entity_id) {
                 const { entity_id, new_state } = message.event.data;
                 if (!new_state) return;
+                if (entity_id === HA_WEATHER_ENTITY) {
+                    const hadForecastKinds = supportedForecasts(weatherState?.attributes).length;
+                    weatherState = new_state;
+                    publishWeather();
+                    if (!hadForecastKinds) refreshWeatherForecasts();
+                }
                 if (HA_FILTER_ENTITIES.length === 0 || !HA_FILTER_ENTITIES.includes(entity_id)) return;
                 broadcast({
                     action: 'update',
@@ -928,13 +1009,24 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
                 });
             }
         });
-        haSocket.on('close', scheduleHaReconnect);
+        haSocket.on('close', () => {
+            for (const [id, pending] of haPending) {
+                clearTimeout(pending.timer);
+                pending.reject(new Error('HA socket closed'));
+                haPending.delete(id);
+            }
+            scheduleHaReconnect();
+        });
         haSocket.on('error', (err) => console.error('Home Assistant WebSocket Error:', err));
     }
 
     if (HA_ENABLED) {
         console.log('Home Assistant sensor forwarding enabled');
         connectToHA();
+        if (HA_WEATHER_ENTITY) {
+            weatherTimer = setInterval(refreshWeatherForecasts, WEATHER_FORECAST_REFRESH_MS);
+            if (typeof weatherTimer.unref === 'function') weatherTimer.unref();
+        }
         // App-level ping + staleness check, since HA's ping/pong is a JSON
         // command over the same message stream, not a WS-protocol ping —
         // any inbound frame (including a plain state_changed) counts as
@@ -982,6 +1074,7 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
         if (mqtt) mqtt.close();
         haDisabled = true;
         if (haHeartbeatTimer) clearInterval(haHeartbeatTimer);
+        if (weatherTimer) clearInterval(weatherTimer);
         if (haReconnectTimer) clearTimeout(haReconnectTimer);
         if (haSocket) {
             haSocket.removeAllListeners('close');

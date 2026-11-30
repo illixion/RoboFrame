@@ -13,6 +13,7 @@ import { applyPlayback } from './slideshow.js';
 import { disable } from './visibility.js';
 import { playVideo, stopVideo, showText, dismissText, playAudio, stopAudio, playScene, stopScene } from './effects.js';
 import { hassioUpdate } from './sensors.js';
+import { renderWeather } from './weather.js';
 
 const minReconnectDelay = 500;
 const maxReconnectDelay = 5000;
@@ -246,6 +247,9 @@ export function connectWebSocket() {
                 break;
             case 'update':
                 hassioUpdate(message.payload);
+                break;
+            case 'weather':
+                renderWeather(message.payload);
                 break;
             case 'refresh':
                 location.reload();
