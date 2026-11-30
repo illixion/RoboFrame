@@ -6,7 +6,8 @@
  the clock (bottom left), the date (bottom right), Home Assistant sensors
  (top right) and short toasts confirming a key press (top right, above the
  sensors). Matches native-kiosk and the web kiosk's sensors.js. A status
- line (offline, or a banner the session raised) sits top left.
+ line (offline, or a banner the session raised) sits top left, with the
+ weather widget under it.
  */
 
 import Foundation
@@ -28,6 +29,29 @@ public enum KioskOverlay {
                 let value = reading.state.isEmpty ? "N/A" : reading.state + reading.unit
                 return (reading.isUnavailable ? "❗ " : "") + "\(name): \(value)"
             }
+    }
+
+    /// The weather widget: conditions, feels-like, and a strip of the next
+    /// few hours (or days when the entity has no hourly forecast).
+    public static func weatherLines(_ weather: RoboFrameWeather, cells: Int = 5) -> [String] {
+        guard weather.isAvailable else { return ["❗ Weather unavailable"] }
+        var lines = ["\(RoboFrameWeather.emoji(weather.condition)) \(weather.formatted(weather.temperature))  \(RoboFrameWeather.title(weather.condition))"]
+        if weather.apparentTemperature != nil {
+            lines.append("Feels like \(weather.formatted(weather.apparentTemperature))")
+        }
+        let (rows, isHourly) = weather.compactForecast
+        let cellsText = rows.prefix(cells).map { row -> String in
+            var cell = "\(forecastLabel(row.date, hourly: isHourly)) \(RoboFrameWeather.emoji(row.condition)) \(weather.formatted(row.temperature, unit: "°"))"
+            if let chance = row.rainChance, chance >= 20 { cell += " \(Int(chance.rounded()))%" }
+            return cell
+        }
+        if !cellsText.isEmpty { lines.append(cellsText.joined(separator: "   ")) }
+        return lines
+    }
+
+    private static func forecastLabel(_ date: Date, hourly: Bool) -> String {
+        let parts = clock(date, seconds: false)
+        return hourly ? String(parts.time.prefix(2)) + "h" : String(parts.date.prefix(3))
     }
 
     /// The clock and date lines in local time: `14:05:09` (or `14:05`) and `Mon, Oct 12`.

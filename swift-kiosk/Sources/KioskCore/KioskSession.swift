@@ -96,6 +96,7 @@ public final class KioskSession {
     /// bounding the wait for the server's reply.
     public static let navIntentWindow: TimeInterval = 10
     public var sensors: [RoboFrameSensorReading] { Array(connection.sensors.values) }
+    public var weather: RoboFrameWeather? { connection.weather }
 
     public enum Effect: Equatable, Sendable {
         case video(URL)

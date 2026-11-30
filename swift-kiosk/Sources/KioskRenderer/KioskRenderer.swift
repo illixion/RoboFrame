@@ -117,12 +117,14 @@ public final class KioskRenderer {
     private var dateTexture: GLTexture?
     private var sensorLines: [String] = []
     private var sensorsTexture: GLTexture?
+    private var weatherLines: [String] = []
+    private var weatherTexture: GLTexture?
     private var toastTextures: [(id: Int, texture: GLTexture)] = []
     private var statusText: String?
     private var statusTexture: GLTexture?
     private var menuRows: [KioskMenuRow] = []
     private var menuTexture: GLTexture?
-    private var overlayLayout: (clock: Bool, seconds: Bool, date: Bool, sensors: Bool)?
+    private var overlayLayout: (clock: Bool, seconds: Bool, date: Bool, sensors: Bool, weather: Bool)?
 
     private var dirty = true
     private var timer: DispatchSourceTimer?
@@ -710,11 +712,12 @@ public final class KioskRenderer {
         let fontScale = scale
         let config = session.config
         let radius = Int(10 * fontScale)
-        let layout = (clock: config.showClock, seconds: config.showSeconds, date: config.showDate, sensors: config.showSensors)
+        let layout = (clock: config.showClock, seconds: config.showSeconds, date: config.showDate, sensors: config.showSensors, weather: config.showWeather)
         if overlayLayout.map({ $0 != layout }) ?? true {
             overlayLayout = layout
             clockText = ("", "")
             sensorLines = []
+            weatherLines = []
             dirty = true
         }
         let clock = KioskOverlay.clock(seconds: config.showSeconds)
@@ -733,6 +736,13 @@ public final class KioskRenderer {
         if lines != sensorLines {
             sensorLines = lines
             sensorsTexture = lines.isEmpty ? nil : text.box(lines, size: Int(26 * fontScale), rightAligned: true, radius: radius)?.texture()
+            dirty = true
+        }
+
+        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherLines($0) } ?? [] : []
+        if weather != weatherLines {
+            weatherLines = weather
+            weatherTexture = weather.isEmpty ? nil : text.box(weather, size: Int(26 * fontScale), rightAligned: false, radius: radius)?.texture()
             dirty = true
         }
 
@@ -792,6 +802,11 @@ public final class KioskRenderer {
         }
         if let statusTexture {
             draw(statusTexture, x: margin, y: margin)
+        }
+        if let weatherTexture {
+            // Under the status line when there is one.
+            let top = statusTexture.map { margin + Float($0.height) + 10 * scale } ?? margin
+            draw(weatherTexture, x: margin, y: top)
         }
         // Toasts stack down from the top right, over the sensors, sliding
         // into place as they fade in.

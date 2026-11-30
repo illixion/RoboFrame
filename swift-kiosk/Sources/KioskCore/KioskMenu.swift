@@ -33,7 +33,7 @@ public struct KioskMenuRow: Equatable, Sendable {
 enum KioskMenuItem: CaseIterable {
     case interval, transition, kenBurns
     case fit, blurBackground, brightness, bright, nightLight
-    case clock, seconds, date, sensors
+    case clock, seconds, date, sensors, weather
     case tagList, displaySync, reshuffle
     case restart, reset
 
@@ -62,6 +62,7 @@ enum KioskMenuItem: CaseIterable {
         case .seconds: "Seconds"
         case .date: "Date"
         case .sensors: "Sensors"
+        case .weather: "Weather"
         case .tagList: "Tag list"
         case .displaySync: "Display sync"
         case .reshuffle: "Reshuffle the order"
@@ -181,6 +182,8 @@ extension KioskSession {
             update("date", .bool(!config.showDate)) { $0.showDate.toggle() }
         case .sensors:
             update("sensors", .bool(!config.showSensors)) { $0.showSensors.toggle() }
+        case .weather:
+            update("weather", .bool(!config.showWeather)) { $0.showWeather.toggle() }
         case .tagList:
             guard !tagLists.isEmpty else { return "No tag lists from the server" }
             let index = (currentList + step % tagLists.count + tagLists.count) % tagLists.count
@@ -221,6 +224,7 @@ extension KioskSession {
         case .seconds: return onOff(config.showSeconds)
         case .date: return onOff(config.showDate)
         case .sensors: return onOff(config.showSensors)
+        case .weather: return onOff(config.showWeather)
         case .tagList:
             guard currentList < tagLists.count else { return tagLists.isEmpty ? "—" : "\(currentList)" }
             let tags = tagLists[currentList].joined(separator: " ")

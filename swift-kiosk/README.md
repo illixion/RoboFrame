@@ -9,7 +9,7 @@ Swift frontends join, report and follow the server the same way.
 **Status:** the Pi 3 kiosk's frontend (kiosk-pi3), with native-kiosk as
 its fallback. It joins its channel, follows `playback`, crossfades photos
 and videos fullscreen (SDL2 + OpenGL ES 2 on the VideoCore IV, video through
-libmpv), draws the clock, date, sensors and toasts, shows `showText` alerts
+libmpv), draws the clock, date, sensors, weather and toasts, shows `showText` alerts
 and `playVideo`/`playScene`/`playAudio` effects, follows `displayState` and
 `setBrightness`, and takes the keypad's keys.
 
@@ -62,7 +62,7 @@ display sync, plus reshuffle, restart, and a reset back to the config.
     `lowmem`, `modTags`, `vcodec`, `videoMaxHeight`, `ratioFilter`,
     `wallpaper`, `maxMediaBytes`, plus `transitionMs`, and the look:
     `kenBurns`, `fit` (`contain` or `cover`), `blurBackground`,
-    `brightness` (10-100), `clock`, `clockSeconds`, `date`, `sensors`,
+    `brightness` (10-100), `clock`, `clockSeconds`, `date`, `sensors`, `weather`,
     `nightLightStart`/`nightLightEnd` (`HH:MM`)). Environment variables
     override it under native-kiosk's names (`WS_URL`, `ACCESS_TOKEN`,
     `DEVICE_ID`, `INTERVAL`, …; the new keys as `KEN_BURNS`, `FIT`, …);
