@@ -56,7 +56,7 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 
 app.use(cookieParser());
 
-app.use(['/get', '/save', '/history', '/history.json', '/addtohistory', '/post', '/search', '/random', '/count', '/browse', '/custom_page', '/rpc/tags.json'], requireToken);
+app.use(['/get', '/save', '/history', '/history.json', '/addtohistory', '/post', '/search', '/random', '/count', '/browse', '/custom_page', '/rpc/tags.json', '/debug'], requireToken);
 
 // Folder of user-supplied HTML files surfaced by /custom_page (P key
 // "custom page" mode on the kiosk). Per-install, gitignored — see README.
@@ -1136,7 +1136,11 @@ const DUCKDB_THREADS = pickEnv('DUCKDB_THREADS', srv.duckdbThreads, 4, { type: '
 // file pages (re-readable) first; the in-memory state it must keep —
 // random_ranks and the materialized match sets — spills to the temp dir past
 // the limit instead of failing.
-const DUCKDB_MEMORY_LIMIT = pickEnv('DUCKDB_MEMORY_LIMIT', srv.duckdbMemoryLimit, '1GB');
+// 512MB default: the posts file lives on local disk, so a smaller pool just
+// leans on the OS page cache (reclaimable) instead of pinning the pages in
+// this process. Measured on servo (16 GiB, 3.7 days up): the 1GB pool was
+// full (3.7k x 256KB blocks) and the process sat at 1.3-1.5GB footprint.
+const DUCKDB_MEMORY_LIMIT = pickEnv('DUCKDB_MEMORY_LIMIT', srv.duckdbMemoryLimit, '512MB');
 const DUCKDB_TEMP_DIR = pickEnv('DUCKDB_TEMP_DIR', srv.duckdbTempDir, path.join(__dirname, '.duckdb_tmp'));
 // How often the in-memory random_ranks table (random ordering + per-post
 // display_count) is rebuilt from scratch — reshuffling the deck and zeroing
@@ -1723,6 +1727,47 @@ app.get('/random', async (req, res) => {
     if (!res.headersSent) res.status(500).send('Random selection failed');
   }
 });
+
+// Memory snapshot for tracking footprint over days: Node's own counters, the
+// variant cache, and DuckDB's per-tag usage (buffer pool vs. in-memory tables
+// vs. spill). Token-gated like the rest of the API. Also logged periodically
+// (MEMORY_LOG_INTERVAL_MS, 0 disables) so the trend survives in the service log.
+async function memorySnapshot() {
+  const mb = (n) => Math.round(n / 1048576);
+  const mu = process.memoryUsage();
+  const snap = {
+    uptimeSec: Math.round(process.uptime()),
+    node: { rssMB: mb(mu.rss), heapUsedMB: mb(mu.heapUsed), externalMB: mb(mu.external), arrayBuffersMB: mb(mu.arrayBuffers) },
+    imageCache: (() => { const s = imageCache.stats(); return { ...s, mb: mb(s.bytes), maxMB: mb(s.maxBytes) }; })(),
+    duckdbLimit: DUCKDB_MEMORY_LIMIT,
+  };
+  try {
+    const rows = await allAsync('SELECT tag, memory_usage_bytes AS mem, temporary_storage_bytes AS tmp FROM duckdb_memory() ORDER BY mem DESC;');
+    snap.duckdb = rows
+      .map((r) => ({ tag: r.tag, memMB: mb(Number(r.mem)), spillMB: mb(Number(r.tmp)) }))
+      .filter((r) => r.memMB || r.spillMB);
+  } catch (err) {
+    snap.duckdbError = err.message;
+  }
+  return snap;
+}
+
+app.get('/debug/memory', async (_req, res) => {
+  res.json(await memorySnapshot());
+});
+
+const MEMORY_LOG_INTERVAL_MS = pickEnv('MEMORY_LOG_INTERVAL_MS', srv.memoryLogIntervalMs, 600000, { type: 'number' });
+if (MEMORY_LOG_INTERVAL_MS > 0) {
+  setInterval(async () => {
+    try {
+      const s = await memorySnapshot();
+      const d = (s.duckdb || []).map((r) => `${r.tag}=${r.memMB}M${r.spillMB ? `+${r.spillMB}M spill` : ''}`).join(' ');
+      console.log(`[mem] rss=${s.node.rssMB}M heap=${s.node.heapUsedMB}M ext=${s.node.externalMB}M imageCache=${s.imageCache.mb}M/${s.imageCache.entries} duckdb: ${d}`);
+    } catch (err) {
+      console.error(`[mem] snapshot failed: ${err.message}`);
+    }
+  }, MEMORY_LOG_INTERVAL_MS).unref();
+}
 
 // Debugging helper: full DuckDB row for a post (joined with its file path).
 // Token-gated like the rest of the image API. Returns JSON.
