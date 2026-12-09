@@ -39,6 +39,16 @@ import { connectWebSocket } from './ws-client.js';
 import { bootUi } from './ui.js';
 import { initNightLight } from './nightlight.js';
 import { invalidateMediaCache, seedHistoryFromServer } from './slideshow.js';
+import { openSettings } from './settings.js';
+import { showToast } from './toast.js';
+
+if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch((err) => {
+            console.warn('Service worker registration failed:', err);
+        });
+    });
+}
 
 bootUi();
 initNightLight(invalidateMediaCache);
@@ -50,5 +60,6 @@ if (params.ws) {
     // request log so stepping back works right after a page load.
     seedHistoryFromServer();
 } else {
-    console.warn('No ?ws= param — slideshow requires a WebSocket connection. Add ?ws=<deviceId> to the URL.');
+    showToast('Set a Device ID in Settings to connect');
+    openSettings({ focus: 'connection' });
 }

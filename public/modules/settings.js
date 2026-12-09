@@ -32,6 +32,16 @@ const ALIASES = { 'top-offset': ['top-offset', 'topoffset', 'top_offset'] };
 
 const SECTIONS = [
     {
+        id: 'connection', title: 'Connection',
+        fields: [
+            { key: 'ws', label: 'Device ID', hint: 'Channel name for this screen (e.g. livingroom). Required for slideshow.', type: 'text', placeholder: 'e.g. bedroom', default: '' },
+            { key: 'token', label: 'Access token', hint: 'Saved locally on this device so the installed PWA can connect without URL params.', type: 'password', placeholder: 'Access token', default: '' },
+            { key: 'endpoint', label: 'Server URL', hint: 'Optional. Leave blank to use the same origin that served this app.', type: 'text', placeholder: 'Same origin', default: '' },
+            { key: 'wsurl', label: 'WebSocket URL', hint: 'Optional. Derived from Server URL when blank.', type: 'text', placeholder: 'Auto', default: '' },
+            { key: 'homeendpoint', label: 'Home Assistant URL', hint: 'Optional URL opened by the 🏠 button.', type: 'text', placeholder: 'https://…', default: '' },
+        ],
+    },
+    {
         id: 'slideshow', title: 'Slideshow',
         fields: [
             { key: 'delay', label: 'Seconds per photo', hint: 'The server can still set its own pace for this channel.', type: 'stepper', min: 3, max: 3600, step: 1, unit: 's', default: '15' },
@@ -54,7 +64,8 @@ const SECTIONS = [
             { key: 'noclock', label: 'Clock and date', type: 'toggle', invert: true, default: '0' },
             { key: 'nosensors', label: 'Sensor readout', type: 'toggle', invert: true, default: '0' },
             { key: 'noweather', label: 'Weather widget', hint: 'Needs a weather entity set up on the server.', type: 'toggle', invert: true, default: '0' },
-            { key: 'nobutton', label: 'Corner buttons', hint: 'Without them, open settings with O or a long press on the photo.', type: 'toggle', invert: true, default: '0' },
+            { key: 'nobutton', label: 'On-screen controls', hint: 'Without them, open settings with O or a long press on the photo.', type: 'toggle', invert: true, default: '0' },
+            { key: 'autohide', label: 'Auto-hide controls', hint: 'Fade out the action buttons and cursor after 5 seconds of inactivity.', type: 'toggle', default: '1' },
             { key: 'nobg', label: 'Transparent page background', type: 'toggle', default: '0' },
             { key: 'top-offset', label: 'Top offset', hint: 'Room for a notch or TV overscan.', type: 'stepper', min: 0, max: 400, step: 2, unit: 'px', default: '0' },
         ],
@@ -292,6 +303,19 @@ function controlFor(f) {
             return h('input', {
                 type: 'time', id, class: 'rf-time', value: /^\d{1,2}:\d{2}$/.test(value) ? value.padStart(5, '0') : '',
                 onchange: (e) => setDraft(f.key, e.target.value || ''),
+            });
+        }
+        case 'text':
+        case 'password': {
+            return h('input', {
+                type: f.type,
+                id,
+                class: 'rf-text rf-text-field',
+                value: String(value || ''),
+                placeholder: typeof f.placeholder === 'function' ? f.placeholder() : (f.placeholder || ''),
+                autocomplete: 'off',
+                spellcheck: 'false',
+                onchange: (e) => setDraft(f.key, e.target.value.trim()),
             });
         }
         default:
@@ -565,6 +589,12 @@ export function openSettings({ focus } = {}) {
         if (target) target.scrollIntoView({ block: 'center', behavior: reopening ? 'smooth' : 'auto' });
         const input = root.querySelector('#rf-modtag-input');
         if (input) input.focus({ preventScroll: true });
+    } else if (focus === 'connection') {
+        const input = root.querySelector('#rf-set-ws');
+        if (input) {
+            input.scrollIntoView({ block: 'center', behavior: reopening ? 'smooth' : 'auto' });
+            input.focus({ preventScroll: true });
+        }
     } else if (!reopening) {
         bodyEl.scrollTop = 0;
         const close = root.querySelector('.rf-close');

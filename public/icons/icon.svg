@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141821"/>
+      <stop offset="100%" stop-color="#090b10"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9cc7ff"/>
+      <stop offset="100%" stop-color="#5b8def"/>
+    </linearGradient>
+    <linearGradient id="hill1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6fa8ff" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#2c4a7c" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="hill2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9cc7ff" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#3c63a6" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="76" y="100" width="360" height="312" rx="36" fill="none" stroke="url(#frame)" stroke-width="20"/>
+  <clipPath id="inner">
+    <rect x="96" y="120" width="320" height="272" rx="20"/>
+  </clipPath>
+  <g clip-path="url(#inner)">
+    <rect x="96" y="120" width="320" height="272" fill="#101520"/>
+    <circle cx="176" cy="192" r="30" fill="#e6c27a"/>
+    <path d="M96 340 L206 236 L300 326 L346 278 L416 348 L416 392 L96 392 Z" fill="url(#hill1)"/>
+    <path d="M96 364 L168 296 L256 376 L416 376 L416 392 L96 392 Z" fill="url(#hill2)"/>
+  </g>
+</svg>

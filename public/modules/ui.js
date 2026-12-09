@@ -2,7 +2,7 @@
 // home-iframe toggle, button positioning. Anything that's neither slideshow
 // nor RPC effect lands here.
 
-import { params, homeEndpoint, api, resolveOpacity } from './config.js';
+import { params, homeEndpoint, api, resolveOpacity, resolveAutoHide } from './config.js';
 import { state } from './state.js';
 import { tags } from './tags.js';
 import { showToast } from './toast.js';
@@ -48,6 +48,7 @@ export function toggleIframe() {
     const iframe = document.getElementById('ha-iframe');
     isBackgrounded = !isBackgrounded;
     iframe.style.display = isBackgrounded ? 'none' : 'block';
+    document.body.classList.toggle('ha-open', !isBackgrounded);
     disable(!isBackgrounded);
     iframe.contentWindow.postMessage({ type: 'visibility', hidden: isBackgrounded }, '*');
 }
@@ -72,20 +73,6 @@ function toggleCustomPage() {
     disable(turningOn, true);
 }
 
-// ----- Button positioning when noclock is set -------------------------
-const CORNER_BUTTONS = ['.toggle-button', '.block-picture-button', '.change-tagset-button', '.settings-button'];
-
-function moveButtonsToTop(spacingTop = '15px', spacingLeft = '15px', spacingBetween = '15px') {
-    let top = parseInt(spacingTop, 10);
-    for (const selector of CORNER_BUTTONS) {
-        const btn = document.querySelector(selector);
-        if (!btn) continue;
-        btn.style.top = `${top}px`;
-        btn.style.left = spacingLeft;
-        top += btn.offsetHeight + parseInt(spacingBetween, 10);
-    }
-}
-
 // ----- Long-press → settings ------------------------------------------
 // A touch tablet launched with `nobutton=1` has no ⚙️ and no keyboard, so a
 // one-second press on the photo opens the panel too.
@@ -107,22 +94,47 @@ function installLongPress() {
     document.addEventListener('pointercancel', cancel);
 }
 
-// ----- Cursor auto-hide ------------------------------------------------
-function installCursorHide() {
-    let timeoutId;
+// ----- Inactivity auto-hide (controls + cursor) ------------------------
+function installIdleHide() {
+    if (!resolveAutoHide()) return;
     const HIDE_DELAY = 5000;
-    let isCursorHidden = false;
-    function hideCursor() { document.body.style.cursor = 'none'; isCursorHidden = true; }
-    function showCursor() {
-        if (isCursorHidden) { document.body.style.cursor = ''; isCursorHidden = false; }
+    let timeoutId = null;
+    let pointerOverControls = false;
+
+    const controls = document.querySelector('.hud-controls');
+    if (controls) {
+        controls.addEventListener('pointerenter', () => {
+            pointerOverControls = true;
+            wake();
+        });
+        controls.addEventListener('pointerleave', () => {
+            pointerOverControls = false;
+            schedule();
+        });
     }
-    function resetTimer() {
-        showCursor();
+
+    function hide() {
+        if (pointerOverControls || isSettingsOpen() || document.body.classList.contains('ha-open')) {
+            schedule();
+            return;
+        }
+        document.body.classList.add('hud-idle');
+    }
+
+    function schedule() {
         clearTimeout(timeoutId);
-        timeoutId = setTimeout(hideCursor, HIDE_DELAY);
+        timeoutId = setTimeout(hide, HIDE_DELAY);
     }
-    document.addEventListener('mousemove', resetTimer);
-    timeoutId = setTimeout(hideCursor, HIDE_DELAY);
+
+    function wake() {
+        document.body.classList.remove('hud-idle');
+        schedule();
+    }
+
+    for (const evt of ['pointermove', 'pointerdown', 'touchstart', 'keydown']) {
+        document.addEventListener(evt, wake, { passive: true });
+    }
+    schedule();
 }
 
 // ----- Keyboard shortcuts ----------------------------------------------
@@ -241,7 +253,6 @@ function applyParamFlags() {
         const dateEl = document.getElementById('date');
         if (clockEl) clockEl.style.display = 'none';
         if (dateEl) dateEl.style.display = 'none';
-        moveButtonsToTop('15px', '15px');
     }
 
     if (Number(params.nosensors)) {
@@ -250,8 +261,7 @@ function applyParamFlags() {
     }
 
     if (Number(params.nobutton)) {
-        document.querySelectorAll(CORNER_BUTTONS.join(', '))
-            .forEach((el) => { el.style.display = 'none'; });
+        document.body.classList.add('controls-hidden');
     } else if (homeEndpoint) {
         const iframe = document.getElementById('ha-iframe');
         if (iframe) iframe.src = homeEndpoint;
@@ -285,7 +295,7 @@ export function bootUi() {
     installKeyboard();
     installVisibilityHandlers();
     installIframeBridge();
-    installCursorHide();
+    installIdleHide();
     installLongPress();
 
     updateClock();

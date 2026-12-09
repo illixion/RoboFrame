@@ -12,15 +12,14 @@ export const urlParams = new URLSearchParams(window.location.search);
 export const urlValues = {};
 urlParams.forEach((value, key) => { urlValues[key.toLowerCase()] = value; });
 
-// Settings the panel (settings.js) can override. Kiosks launch from a fixed
-// bookmarked / launcher URL, so a value saved in the panel outranks the URL:
-// panel > URL > default. Connection plumbing and secrets (ws, token,
-// endpoint, wsurl, homeendpoint) are deliberately absent — they stay in the
-// URL and a stray stored copy is never merged.
+// Settings the panel (settings.js) can override. Kiosks and installed PWAs
+// launch from a fixed URL (or bare start_url with no query params), so a value
+// saved in the panel outranks the URL: panel > URL > default.
 export const SETTINGS_STORAGE_KEY = 'roboframe.settings';
 export const PANEL_KEYS = new Set([
+    'ws', 'token', 'endpoint', 'wsurl', 'homeendpoint',
     'delay', 'static', 'fit', 'blurbg',
-    'noclock', 'nosensors', 'noweather', 'nobutton', 'nobg', 'top-offset',
+    'noclock', 'nosensors', 'noweather', 'nobutton', 'autohide', 'nobg', 'top-offset',
     'bright', 'convert', 'lowmem', 'wallpaper', 'ratio', 'width', 'height',
     'nightlight', 'nightlightstart', 'nightlightend',
     'opacity', 'list',
@@ -113,6 +112,13 @@ export function resolveOpacity(p = params) {
     const n = Number(p.opacity);
     if (!Number.isFinite(n) || n <= 0) return 100;
     return Math.min(100, Math.max(10, Math.round(n)));
+}
+
+// Auto-hide the on-screen control dock and cursor after inactivity. Enabled by
+// default; set `autohide=0` to keep controls pinned on screen.
+export function resolveAutoHide(p = params) {
+    if (p.autohide !== undefined && p.autohide !== '') return Number(p.autohide) ? true : false;
+    return true;
 }
 
 export const defaultInterval = Number(params.delay) > 0 ? Number(params.delay) * 1000 : 15000;

@@ -1,0 +1,462 @@
+:root {
+  --top-offset: 0px;
+  --hud-bg: rgba(0, 0, 0, 0.68);
+  --hud-border: rgba(255, 255, 255, 0.14);
+  --hud-text: #dedede;
+  --hud-dim: #9a9a9a;
+  --hud-radius: 12px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: #000;
+  color: var(--hud-text);
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans', 'Helvetica Neue', sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+body.hud-idle {
+  cursor: none;
+}
+
+/* ----- Media stage ------------------------------------------------------- */
+
+.fullscreen-container {
+  position: fixed;
+  top: var(--top-offset);
+  left: 0;
+  width: 100vw;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  overflow: hidden;
+  z-index: 1;
+}
+
+.fullscreen-layer {
+  position: absolute;
+  inset: 0;
+  transition: opacity 0.5s ease-in-out;
+  opacity: 0;
+}
+
+.fullscreen-layer.current {
+  opacity: 1;
+  z-index: 2;
+}
+
+.fullscreen-layer.next {
+  z-index: 1;
+}
+
+.fullscreen-media {
+  position: fixed;
+  top: var(--top-offset);
+  left: 50%;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  width: auto;
+  transform: translateX(-50%);
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+/* `fit` setting: contain letterboxes the whole photo, cover fills the
+   screen. The default (no class) fills the height, centred. */
+.fullscreen-media.fit-contain,
+.fullscreen-media.fit-cover {
+  position: fixed;
+  top: var(--top-offset);
+  left: 0;
+  width: 100vw;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  transform: none;
+  object-fit: contain;
+}
+
+.fullscreen-media.fit-cover {
+  object-fit: cover;
+}
+
+/* Blurred, dimmed copy of the photo behind its bars. Scaled past the
+   viewport so the blur's soft edge falls off-screen. */
+.fullscreen-backdrop {
+  position: fixed;
+  top: var(--top-offset);
+  left: 0;
+  width: 100vw;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  object-fit: cover;
+  filter: blur(40px) brightness(0.5);
+  transform: scale(1.15);
+  pointer-events: none;
+}
+
+@keyframes kenburns-zoom {
+  from { transform: translateX(-50%) scale(1); }
+  to   { transform: translateX(-50%) scale(1.3); }
+}
+
+@keyframes kenburns-zoom-alt {
+  from { transform: scale(1); }
+  to   { transform: scale(1.3); }
+}
+
+/* ----- Non-overlapping Grid/Flex HUD ------------------------------------ */
+
+.hud {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 12px;
+  padding:
+    calc(var(--top-offset) + env(safe-area-inset-top, 0px) + 12px)
+    calc(env(safe-area-inset-right, 0px) + 14px)
+    calc(env(safe-area-inset-bottom, 0px) + 14px)
+    calc(env(safe-area-inset-left, 0px) + 14px);
+  pointer-events: none;
+}
+
+.hud-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 0;
+}
+
+.hud-top-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-top-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.hud-spacer {
+  min-height: 0;
+}
+
+.hud-bottom {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: end;
+  gap: 12px;
+}
+
+.hud-bottom-left {
+  display: flex;
+  justify-content: flex-start;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+.hud-bottom-right {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  min-width: 0;
+}
+
+/* ----- HUD widgets ------------------------------------------------------ */
+
+time {
+  color: var(--hud-text);
+  font-size: clamp(22px, 3.6vw, 40px);
+  font-variant-numeric: tabular-nums;
+}
+
+#clock,
+#date {
+  padding: 8px 14px;
+  background-color: var(--hud-bg);
+  color: var(--hud-text);
+  border-radius: var(--hud-radius);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+#sensors {
+  display: none;
+  padding: 10px 14px;
+  background-color: var(--hud-bg);
+  color: var(--hud-text);
+  border-radius: var(--hud-radius);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: clamp(14px, 1.8vw, 20px);
+  text-align: right;
+  pointer-events: auto;
+}
+
+#sensors:not(:empty) {
+  display: block;
+}
+
+#weather {
+  padding: 12px 16px;
+  background-color: var(--hud-bg);
+  color: var(--hud-text);
+  border-radius: var(--hud-radius);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 14pt;
+  pointer-events: auto;
+  max-width: 100%;
+}
+
+#weather[hidden] {
+  display: none;
+}
+
+.weather-now { display: flex; align-items: center; gap: 14px; }
+.weather-now-icon { font-size: 44pt; line-height: 1; }
+.weather-now-temp { font-size: 36pt; font-weight: 200; }
+.weather-sub { color: var(--hud-dim); font-size: 11pt; }
+.weather-strip { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.weather-cell { text-align: center; min-width: 52px; }
+.weather-when, .weather-low { color: var(--hud-dim); font-size: 10pt; }
+.weather-icon { font-size: 20pt; }
+.weather-rain { color: #6ec6ff; font-size: 10pt; }
+
+/* ----- Action dock (auto-hides on inactivity) --------------------------- */
+
+.hud-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(14, 14, 18, 0.72);
+  border: 1px solid var(--hud-border);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+
+.hud-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.hud-btn:active {
+  transform: scale(0.95);
+}
+
+.hud-btn:focus-visible {
+  outline: 2px solid #9cc7ff;
+  outline-offset: 2px;
+}
+
+/* Auto-hide on inactivity (kept visible while settings or HA iframe is open) */
+body.hud-idle:not(.rf-settings-open):not(.ha-open) .hud-controls {
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+}
+
+/* When nobutton=1 is set */
+body.controls-hidden .hud-controls {
+  display: none;
+}
+
+/* When HA iframe is open, keep the HUD dock above the iframe so 🏠 can close it */
+body.ha-open .hud {
+  z-index: 50;
+}
+
+body.ha-open .hud-top,
+body.ha-open .hud-bottom-left,
+body.ha-open .hud-bottom-right {
+  visibility: hidden;
+}
+
+/* ----- Toasts ----------------------------------------------------------- */
+
+#toast-container {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background-color: rgba(34, 34, 38, 0.92);
+  color: #fff;
+  font-size: 16px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  opacity: 0;
+  transform: translateY(-12px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+  pointer-events: auto;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast.has-thumb {
+  padding: 8px 18px 8px 8px;
+  border-radius: 12px;
+}
+
+/* 72px at 1080p, scaling with the screen. */
+.toast-thumb {
+  flex: none;
+  width: max(44px, 6.667vh);
+  height: max(44px, 6.667vh);
+  object-fit: cover;
+  border-radius: 8px;
+  background: #222;
+}
+
+/* ----- Iframes & RPC overlays ------------------------------------------- */
+
+.fullscreen-iframe {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  border: none;
+  background: white;
+  z-index: 20;
+  display: none;
+}
+
+/* Custom-page iframe sits below the HUD (z-index 10) so page chrome stays
+   visible — unlike the HA iframe which intentionally covers everything. */
+#custom-page-iframe {
+  z-index: 5;
+}
+
+.rpc-video-container {
+  position: fixed;
+  top: var(--top-offset);
+  left: 0;
+  width: 100%;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  background-color: black;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+}
+
+.rpc-video-element {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.rpc-text-container {
+  position: fixed;
+  top: var(--top-offset);
+  left: 0;
+  width: 100%;
+  height: calc(100vh - var(--top-offset));
+  height: calc(100dvh - var(--top-offset));
+  background-color: var(--bg-color, #000000);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 15;
+  padding: 20px;
+  text-align: center;
+  overflow: hidden;
+}
+
+.rpc-text-container img {
+  max-width: 25%;
+  margin-bottom: 20px;
+}
+
+.rpc-text-element {
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* ----- Responsive adjustments ------------------------------------------- */
+
+@media (max-width: 640px) {
+  .hud-bottom {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto;
+  }
+
+  .hud-controls {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-self: center;
+  }
+
+  .hud-bottom-left {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .hud-bottom-right {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .weather-now-icon { font-size: 32pt; }
+  .weather-now-temp { font-size: 26pt; }
+}
