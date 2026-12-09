@@ -1136,11 +1136,11 @@ const DUCKDB_THREADS = pickEnv('DUCKDB_THREADS', srv.duckdbThreads, 4, { type: '
 // file pages (re-readable) first; the in-memory state it must keep —
 // random_ranks and the materialized match sets — spills to the temp dir past
 // the limit instead of failing.
-// 512MB default: the posts file lives on local disk, so a smaller pool just
-// leans on the OS page cache (reclaimable) instead of pinning the pages in
-// this process. Measured on servo (16 GiB, 3.7 days up): the 1GB pool was
-// full (3.7k x 256KB blocks) and the process sat at 1.3-1.5GB footprint.
-const DUCKDB_MEMORY_LIMIT = pickEnv('DUCKDB_MEMORY_LIMIT', srv.duckdbMemoryLimit, '512MB');
+// 768MB default: the posts file lives on local disk, so a smaller pool leans
+// on the OS page cache instead of pinning pages in this process, while leaving
+// headroom above the ~400MB steady-state working set (random_ranks + ART index
+// + materialized match sets) so IN_MEMORY_TABLE doesn't spill on every refill.
+const DUCKDB_MEMORY_LIMIT = pickEnv('DUCKDB_MEMORY_LIMIT', srv.duckdbMemoryLimit, '768MB');
 const DUCKDB_TEMP_DIR = pickEnv('DUCKDB_TEMP_DIR', srv.duckdbTempDir, path.join(__dirname, '.duckdb_tmp'));
 // How often the in-memory random_ranks table (random ordering + per-post
 // display_count) is rebuilt from scratch — reshuffling the deck and zeroing

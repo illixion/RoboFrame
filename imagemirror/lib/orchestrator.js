@@ -710,6 +710,14 @@ function createOrchestrator({
 
     async function advance(channel) {
         if (channel.queue.length > 0) channel.queue.shift();
+        if (channel.queue.length > 0) {
+            commitCurrent(channel);
+            // Refill in the background while the next frame is already on
+            // screen; a slow search must not freeze a channel that still has
+            // queued items ready to show.
+            void refillQueue(channel);
+            return;
+        }
         await refillQueue(channel);
         commitCurrent(channel);
     }
