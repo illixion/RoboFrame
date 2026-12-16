@@ -1,8 +1,9 @@
 /*
  Overlay text
 
- What the kiosk draws over the slideshow, as plain strings, so every
- renderer shows the same thing and the formatting tests without a screen:
+ What the kiosk draws over the slideshow, as plain strings (the weather as
+ a card's worth of them), so every renderer shows the same thing and the
+ formatting tests without a screen:
  the clock (bottom left), the date (bottom right), Home Assistant sensors
  (top right) and short toasts confirming a key press (top right, above the
  sensors). Matches native-kiosk and the web kiosk's sensors.js. A status
@@ -31,27 +32,52 @@ public enum KioskOverlay {
             }
     }
 
-    /// The weather widget: conditions, feels-like, and a strip of the next
-    /// few hours (or days when the entity has no hourly forecast).
-    public static func weatherLines(_ weather: RoboFrameWeather, cells: Int = 5) -> [String] {
-        guard weather.isAvailable else { return ["❗ Weather unavailable"] }
-        var lines = ["\(RoboFrameWeather.emoji(weather.condition)) \(weather.formatted(weather.temperature))  \(RoboFrameWeather.title(weather.condition))"]
-        if weather.apparentTemperature != nil {
-            lines.append("Feels like \(weather.formatted(weather.apparentTemperature))")
+    /// The weather widget's content, laid out by the renderer as a card like
+    /// the web kiosk's: a large icon and temperature with the conditions and
+    /// feels-like beside them, over a row of forecast columns (the next few
+    /// hours, or days when the entity has no hourly forecast).
+    public struct WeatherCard: Equatable, Sendable {
+        public struct Cell: Equatable, Sendable {
+            public var label: String
+            public var icon: String
+            public var temperature: String
+            public var low: String?
+            /// Shown from 20 % up, like the other frontends.
+            public var rain: String?
+        }
+
+        public var icon: String
+        public var temperature: String
+        public var title: String
+        public var feelsLike: String?
+        public var cells: [Cell]
+    }
+
+    public static func weatherCard(_ weather: RoboFrameWeather, cells: Int = 5) -> WeatherCard {
+        guard weather.isAvailable else {
+            return WeatherCard(icon: "❗", temperature: "—", title: "Weather unavailable", feelsLike: nil, cells: [])
         }
         let (rows, isHourly) = weather.compactForecast
-        let cellsText = rows.prefix(cells).map { row -> String in
-            var cell = "\(forecastLabel(row.date, hourly: isHourly)) \(RoboFrameWeather.emoji(row.condition)) \(weather.formatted(row.temperature, unit: "°"))"
-            if let chance = row.rainChance, chance >= 20 { cell += " \(Int(chance.rounded()))%" }
-            return cell
-        }
-        if !cellsText.isEmpty { lines.append(cellsText.joined(separator: "   ")) }
-        return lines
+        return WeatherCard(
+            icon: RoboFrameWeather.emoji(weather.condition),
+            temperature: weather.formatted(weather.temperature),
+            title: RoboFrameWeather.title(weather.condition),
+            feelsLike: weather.apparentTemperature.map { "Feels like \(weather.formatted($0))" },
+            cells: rows.prefix(cells).map { row in
+                WeatherCard.Cell(
+                    label: forecastLabel(row.date, hourly: isHourly),
+                    icon: RoboFrameWeather.emoji(row.condition),
+                    temperature: weather.formatted(row.temperature, unit: "°"),
+                    low: isHourly ? nil : row.low.map { weather.formatted($0, unit: "°") },
+                    rain: row.rainChance.flatMap { $0 >= 20 ? "\(Int($0.rounded()))%" : nil }
+                )
+            }
+        )
     }
 
     private static func forecastLabel(_ date: Date, hourly: Bool) -> String {
         let parts = clock(date, seconds: false)
-        return hourly ? String(parts.time.prefix(2)) + "h" : String(parts.date.prefix(3))
+        return hourly ? String(parts.time.prefix(2)) + ":00" : String(parts.date.prefix(3))
     }
 
     /// The clock and date lines in local time: `14:05:09` (or `14:05`) and `Mon, Oct 12`.

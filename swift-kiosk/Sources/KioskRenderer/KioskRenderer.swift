@@ -117,7 +117,7 @@ public final class KioskRenderer {
     private var dateTexture: GLTexture?
     private var sensorLines: [String] = []
     private var sensorsTexture: GLTexture?
-    private var weatherLines: [String] = []
+    private var weatherCard: KioskOverlay.WeatherCard?
     private var weatherTexture: GLTexture?
     private var toastTextures: [(id: Int, texture: GLTexture)] = []
     private var statusText: String?
@@ -717,7 +717,7 @@ public final class KioskRenderer {
             overlayLayout = layout
             clockText = ("", "")
             sensorLines = []
-            weatherLines = []
+            weatherCard = nil
             dirty = true
         }
         let clock = KioskOverlay.clock(seconds: config.showSeconds)
@@ -739,10 +739,10 @@ public final class KioskRenderer {
             dirty = true
         }
 
-        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherLines($0) } ?? [] : []
-        if weather != weatherLines {
-            weatherLines = weather
-            weatherTexture = weather.isEmpty ? nil : text.box(weather, size: Int(26 * fontScale), rightAligned: false, radius: radius)?.texture()
+        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherCard($0) } : nil
+        if weather != weatherCard {
+            weatherCard = weather
+            weatherTexture = weather.flatMap { text.weather($0, scale: Double(fontScale))?.texture() }
             dirty = true
         }
 
@@ -906,6 +906,7 @@ public final class KioskRenderer {
         logger.log(.info, "screen is now \(width)x\(height)")
         clockText = ("", "")
         sensorLines = []
+        weatherCard = nil
         toastTextures = []
         statusText = nil
         menuRows = []

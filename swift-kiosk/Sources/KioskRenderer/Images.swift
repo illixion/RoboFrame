@@ -179,8 +179,10 @@ struct RGBAImage: Sendable {
 /// ("🌡️ Living room: 21.5°C") draw each run in the font that has it.
 final class TextSetter {
     private let path: String?
+    private let regularPath: String?
     private let emojiPath: String?
     private var fonts: [Int: OpaquePointer] = [:]
+    private var regularFonts: [Int: OpaquePointer] = [:]
     private var emoji: OpaquePointer?
     private var triedEmoji = false
 
@@ -189,10 +191,17 @@ final class TextSetter {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ]
+    /// A lighter face for large numerals (the weather temperature), as the
+    /// web kiosk draws them thin. Falls back to the bold face.
+    static let regularCandidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]
     static let emojiCandidates = ["/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"]
 
     init() {
         path = Self.fontCandidates.first { FileManager.default.fileExists(atPath: $0) }
+        regularPath = Self.regularCandidates.first { FileManager.default.fileExists(atPath: $0) }
         emojiPath = Self.emojiCandidates.first { FileManager.default.fileExists(atPath: $0) }
     }
 
@@ -200,6 +209,7 @@ final class TextSetter {
 
     deinit {
         fonts.values.forEach { TTF_CloseFont($0) }
+        regularFonts.values.forEach { TTF_CloseFont($0) }
         if let emoji { TTF_CloseFont(emoji) }
     }
 
@@ -216,7 +226,13 @@ final class TextSetter {
         return emoji
     }
 
-    private func font(size: Int) -> OpaquePointer? {
+    private func font(size: Int, regular: Bool = false) -> OpaquePointer? {
+        if regular, let regularPath {
+            if let font = regularFonts[size] { return font }
+            guard let font = TTF_OpenFont(regularPath, Int32(size)) else { return self.font(size: size) }
+            regularFonts[size] = font
+            return font
+        }
         if let font = fonts[size] { return font }
         guard let path, let font = TTF_OpenFont(path, Int32(size)) else { return nil }
         fonts[size] = font
@@ -247,8 +263,8 @@ final class TextSetter {
     }
 
     /// One line as an RGBA32 surface (caller frees it).
-    func line(_ text: String, size: Int, color: SDL_Color) -> UnsafeMutablePointer<SDL_Surface>? {
-        guard let font = font(size: size) else { return nil }
+    func line(_ text: String, size: Int, color: SDL_Color, regular: Bool = false) -> UnsafeMutablePointer<SDL_Surface>? {
+        guard let font = font(size: size, regular: regular) else { return nil }
         let height = Int(TTF_FontHeight(font))
         var runs: [UnsafeMutablePointer<SDL_Surface>] = []
         defer { runs.forEach { SDL_FreeSurface($0) } }
@@ -320,6 +336,100 @@ final class TextSetter {
             y += Int(surface.pointee.h) + gap
         }
         return RGBAImage(surface: box).roundingCorners(radius)
+    }
+
+    /// The weather widget as a card, laid out like the web kiosk's: a large
+    /// icon and thin temperature with the conditions and feels-like beside
+    /// them, over a row of equal-width forecast columns (time, icon,
+    /// temperature, the day's low, the chance of rain). Sizes are at 1080p.
+    func weather(_ card: KioskOverlay.WeatherCard, scale: Double) -> RGBAImage? {
+        func px(_ value: Double) -> Int { max(1, Int((value * scale).rounded())) }
+        let text = SDL_Color(r: 222, g: 222, b: 222, a: 255)
+        let dim = SDL_Color(r: 154, g: 154, b: 154, a: 255)
+        let rain = SDL_Color(r: 110, g: 198, b: 255, a: 255)
+        let padding = (x: px(22), y: px(18))
+
+        /// Rendered lines are freed when the card is done.
+        var surfaces: [UnsafeMutablePointer<SDL_Surface>] = []
+        defer { surfaces.forEach { SDL_FreeSurface($0) } }
+        func render(_ string: String, _ size: Int, _ color: SDL_Color, regular: Bool = false) -> UnsafeMutablePointer<SDL_Surface>? {
+            guard !string.isEmpty, let surface = line(string, size: px(Double(size)), color: color, regular: regular) else { return nil }
+            surfaces.append(surface)
+            return surface
+        }
+        func width(_ surface: UnsafeMutablePointer<SDL_Surface>?) -> Int { surface.map { Int($0.pointee.w) } ?? 0 }
+        func height(_ surface: UnsafeMutablePointer<SDL_Surface>?) -> Int { surface.map { Int($0.pointee.h) } ?? 0 }
+
+        // Current conditions.
+        let icon = render(card.icon, 62, text)
+        let temperature = render(card.temperature, 60, text, regular: true)
+        let title = render(card.title, 24, text)
+        let feels = card.feelsLike.flatMap { render($0, 19, dim, regular: true) }
+        let gap = px(14)
+        let detailWidth = max(width(title), width(feels))
+        let detailHeight = height(title) + (feels == nil ? 0 : px(2) + height(feels))
+        let nowWidth = width(icon) + gap + width(temperature) + gap + detailWidth
+        let nowHeight = max(height(icon), height(temperature), detailHeight)
+
+        // Forecast columns, all as wide as the widest.
+        typealias Column = [(surface: UnsafeMutablePointer<SDL_Surface>, before: Int)]
+        let columns: [Column] = card.cells.map { cell in
+            var column: Column = []
+            if let s = render(cell.label, 18, dim, regular: true) { column.append((s, 0)) }
+            if let s = render(cell.icon, 30, text) { column.append((s, px(2))) }
+            if let s = render(cell.temperature, 22, text) { column.append((s, px(2))) }
+            if let low = cell.low, let s = render(low, 18, dim, regular: true) { column.append((s, 0)) }
+            if let chance = cell.rain, let s = render(chance, 17, rain) { column.append((s, px(1))) }
+            return column
+        }
+        let columnWidth = columns.flatMap { $0.map { width($0.surface) } }.reduce(px(64), max)
+        let columnGap = px(8)
+        let columnHeight = columns.map { $0.reduce(0) { $0 + $1.before + height($1.surface) } }.max() ?? 0
+        let stripWidth = columns.isEmpty ? 0 : columns.count * columnWidth + (columns.count - 1) * columnGap
+        let stripGap = columns.isEmpty ? 0 : px(16)
+        let divider = columns.isEmpty ? 0 : max(1, px(1))
+
+        let cardWidth = max(nowWidth, stripWidth) + padding.x * 2
+        let cardHeight = padding.y * 2 + nowHeight + (columns.isEmpty ? 0 : stripGap * 2 + divider + columnHeight)
+        guard let panel = SDL_CreateRGBSurfaceWithFormat(0, Int32(cardWidth), Int32(cardHeight), 32, SDL_PIXELFORMAT_RGBA32.rawValue) else { return nil }
+        defer { SDL_FreeSurface(panel) }
+        SDL_FillRect(panel, nil, SDL_MapRGBA(panel.pointee.format, 0, 0, 0, 173))
+
+        func blit(_ surface: UnsafeMutablePointer<SDL_Surface>?, x: Int, y: Int) {
+            guard let surface else { return }
+            SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_BLEND)
+            var target = SDL_Rect(x: Int32(x), y: Int32(y), w: surface.pointee.w, h: surface.pointee.h)
+            SDL_UpperBlit(surface, nil, panel, &target)
+        }
+
+        var x = padding.x
+        let top = padding.y
+        blit(icon, x: x, y: top + (nowHeight - height(icon)) / 2)
+        x += width(icon) + gap
+        blit(temperature, x: x, y: top + (nowHeight - height(temperature)) / 2)
+        x += width(temperature) + gap
+        let detailTop = top + (nowHeight - detailHeight) / 2
+        blit(title, x: x, y: detailTop)
+        blit(feels, x: x, y: detailTop + height(title) + px(2))
+
+        if !columns.isEmpty {
+            var y = top + nowHeight + stripGap
+            var rule = SDL_Rect(x: Int32(padding.x), y: Int32(y), w: Int32(cardWidth - padding.x * 2), h: Int32(divider))
+            SDL_FillRect(panel, &rule, SDL_MapRGBA(panel.pointee.format, 255, 255, 255, 36))
+            y += divider + stripGap
+            // Centre the strip under a wider current-conditions row.
+            var columnX = padding.x + (cardWidth - padding.x * 2 - stripWidth) / 2
+            for column in columns {
+                var cellY = y
+                for (surface, before) in column {
+                    cellY += before
+                    blit(surface, x: columnX + (columnWidth - width(surface)) / 2, y: cellY)
+                    cellY += height(surface)
+                }
+                columnX += columnWidth + columnGap
+            }
+        }
+        return RGBAImage(surface: panel).roundingCorners(px(14))
     }
 
     /// The settings menu as one panel: a title, then each row's label on the
