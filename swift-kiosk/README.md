@@ -63,6 +63,7 @@ display sync, plus reshuffle, restart, and a reset back to the config.
     `wallpaper`, `maxMediaBytes`, plus `transitionMs`, and the look:
     `kenBurns`, `fit` (`contain` or `cover`), `blurBackground`,
     `brightness` (10-100), `clock`, `clockSeconds`, `date`, `sensors`, `weather`,
+    `weatherDetails` (the full card rather than the compact one),
     `nightLightStart`/`nightLightEnd` (`HH:MM`)). Environment variables
     override it under native-kiosk's names (`WS_URL`, `ACCESS_TOKEN`,
     `DEVICE_ID`, `INTERVAL`, …; the new keys as `KEN_BURNS`, `FIT`, …);

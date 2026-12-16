@@ -124,7 +124,7 @@ public final class KioskRenderer {
     private var statusTexture: GLTexture?
     private var menuRows: [KioskMenuRow] = []
     private var menuTexture: GLTexture?
-    private var overlayLayout: (clock: Bool, seconds: Bool, date: Bool, sensors: Bool, weather: Bool)?
+    private var overlayLayout: (clock: Bool, seconds: Bool, date: Bool, sensors: Bool, weather: Bool, weatherDetails: Bool)?
 
     private var dirty = true
     private var timer: DispatchSourceTimer?
@@ -712,7 +712,8 @@ public final class KioskRenderer {
         let fontScale = scale
         let config = session.config
         let radius = Int(10 * fontScale)
-        let layout = (clock: config.showClock, seconds: config.showSeconds, date: config.showDate, sensors: config.showSensors, weather: config.showWeather)
+        let layout = (clock: config.showClock, seconds: config.showSeconds, date: config.showDate, sensors: config.showSensors, weather: config.showWeather,
+                      weatherDetails: config.showWeatherDetails)
         if overlayLayout.map({ $0 != layout }) ?? true {
             overlayLayout = layout
             clockText = ("", "")
@@ -739,7 +740,7 @@ public final class KioskRenderer {
             dirty = true
         }
 
-        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherCard($0) } : nil
+        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherCard($0, detailed: config.showWeatherDetails) } : nil
         if weather != weatherCard {
             weatherCard = weather
             weatherTexture = weather.flatMap { text.weather($0, scale: Double(fontScale))?.texture() }

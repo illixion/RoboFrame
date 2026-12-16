@@ -17,7 +17,7 @@ struct KioskOverlayTests {
         #expect(lines == ["❗ Attic 🌡️: 21.5°C", "Bedroom 💧: 45%", "Cellar: N/A", "Doorbell battery: 80%"])
     }
 
-    @Test("The weather card holds conditions, feels-like and the next forecast columns")
+    @Test("The compact weather card holds conditions, feels-like and one forecast row")
     func weather() {
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func row(_ hours: Double, _ condition: String, _ temperature: Double, rain: Double? = nil) -> RoboFrameWeather.Forecast {
@@ -25,30 +25,57 @@ struct KioskOverlayTests {
         }
         let weather = RoboFrameWeather(
             entityId: "weather.home", name: "Home", condition: "partlycloudy", temperature: 12.4, apparentTemperature: 10.6,
-            units: .init(temperature: "°C"),
+            humidity: 71, units: .init(temperature: "°C"),
             hourly: (0..<8).map { row(Double($0), "rainy", 11, rain: $0 == 1 ? 60 : 10) }
         )
         let card = KioskOverlay.weatherCard(weather)
+        #expect(card.heading == nil && !card.isDetailed && card.metrics.isEmpty)
         #expect(card.icon == "⛅")
         #expect(card.temperature == "12°C")
         #expect(card.title == "Partly cloudy")
         #expect(card.feelsLike == "Feels like 11°C")
-        #expect(card.cells.count == 5)
-        #expect(card.cells.allSatisfy { $0.icon == "🌦️" && $0.temperature == "11°" && $0.low == nil })
-        #expect(card.cells.map(\.rain) == [nil, "60%", nil, nil, nil])
-        #expect(card.cells[0].label.hasSuffix(":00"))
+        #expect(card.rows.count == 1)
+        let cells = card.rows[0]
+        #expect(cells.count == 5)
+        #expect(cells.allSatisfy { $0.icon == "🌦️" && $0.temperature == "11°" && $0.low == nil })
+        #expect(cells.map(\.rain) == [nil, "60%", nil, nil, nil])
+        #expect(cells[0].label.hasSuffix(":00"))
 
         let daily = RoboFrameWeather(
             entityId: "weather.home", name: "Home", condition: "sunny", temperature: 3, units: .init(temperature: "°C"),
-            daily: [.init(date: start, condition: "snowy", temperature: 2.6, low: -4.2)]
+            daily: [.init(date: start.addingTimeInterval(86_400), condition: "snowy", temperature: 2.6, low: -4.2)]
         )
-        #expect(KioskOverlay.weatherCard(daily).cells == [.init(label: KioskOverlay.clock(start).date.prefix(3).description,
-                                                                icon: "🌨️", temperature: "3°", low: "-4°", rain: nil)])
+        #expect(KioskOverlay.weatherCard(daily, now: start).rows == [[.init(
+            label: String(KioskOverlay.clock(start.addingTimeInterval(86_400)).date.prefix(3)),
+            icon: "🌨️", temperature: "3°", low: "-4°", rain: nil, precipitation: nil)]])
+        #expect(KioskOverlay.weatherCard(daily, now: start.addingTimeInterval(86_400)).rows[0][0].label == "Today")
 
         let bare = KioskOverlay.weatherCard(RoboFrameWeather(entityId: "weather.home", name: "Home", condition: "sunny", temperature: 3))
-        #expect(bare == .init(icon: "☀️", temperature: "3", title: "Sunny", feelsLike: nil, cells: []))
+        #expect(bare == .init(heading: nil, icon: "☀️", temperature: "3", title: "Sunny", feelsLike: nil, metrics: [], rows: []))
         let down = KioskOverlay.weatherCard(RoboFrameWeather(entityId: "weather.home", name: "Home", isAvailable: false, condition: "unknown"))
-        #expect(down.title == "Weather unavailable" && down.cells.isEmpty)
+        #expect(down.title == "Weather unavailable" && down.rows.isEmpty)
+    }
+
+    @Test("The detailed weather card adds a heading, measurement tiles, and hourly and daily rows")
+    func weatherDetails() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let weather = RoboFrameWeather(
+            entityId: "weather.home", name: "Riga", condition: "rainy", temperature: 8, humidity: 71.4, windSpeed: 14.8,
+            uvIndex: 1, pressure: 1009.3, visibility: 24,
+            units: .init(temperature: "°C", windSpeed: "km/h", pressure: "hPa", visibility: "km", precipitation: "mm"),
+            hourly: (0..<24).map { .init(date: start.addingTimeInterval(Double($0) * 3600), condition: "rainy", temperature: 8, precipitation: $0 == 0 ? 1.2 : 0) },
+            daily: (0..<7).map { .init(date: start.addingTimeInterval(Double($0) * 86_400), condition: "cloudy", temperature: 9, low: 3) }
+        )
+        let card = KioskOverlay.weatherCard(weather, detailed: true, now: start)
+        #expect(card.heading == "WEATHER · RIGA")
+        #expect(card.metrics.map(\.label) == ["Humidity", "Wind", "UV index", "Pressure", "Visibility"])
+        #expect(card.metrics.map(\.value) == ["71%", "14.8 km/h", "1", "1009 hPa", "24 km"])
+        #expect(card.rows.map(\.count) == [KioskOverlay.detailedCells, KioskOverlay.detailedCells])
+        #expect(card.rows[0][0].precipitation == "1.2 mm" && card.rows[0][1].precipitation == nil)
+        #expect(card.rows[1][0].label == "Today" && card.rows[1][0].low == "3°")
+
+        let hourlyOnly = RoboFrameWeather(entityId: "w", name: "H", condition: "sunny", hourly: weather.hourly)
+        #expect(KioskOverlay.weatherCard(hourlyOnly, detailed: true).rows.count == 1)
     }
 
     @Test("Toasts expire after their duration and keep only the newest few")

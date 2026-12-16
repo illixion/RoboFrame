@@ -34,8 +34,11 @@ public enum KioskOverlay {
 
     /// The weather widget's content, laid out by the renderer as a card like
     /// the web kiosk's: a large icon and temperature with the conditions and
-    /// feels-like beside them, over a row of forecast columns (the next few
-    /// hours, or days when the entity has no hourly forecast).
+    /// feels-like beside them, over rows of forecast columns. Compact, that
+    /// is one row (the next few hours, or days when the entity has no hourly
+    /// forecast). Detailed, it follows Spatial Home's weather panel: a heading
+    /// with the entity's name, the current measurements as tiles, then an
+    /// hourly row and a daily row.
     public struct WeatherCard: Equatable, Sendable {
         public struct Cell: Equatable, Sendable {
             public var label: String
@@ -44,36 +47,93 @@ public enum KioskOverlay {
             public var low: String?
             /// Shown from 20 % up, like the other frontends.
             public var rain: String?
+            /// Expected precipitation, when above zero (detailed only).
+            public var precipitation: String?
         }
 
+        public struct Metric: Equatable, Sendable {
+            public var icon: String
+            public var label: String
+            public var value: String
+        }
+
+        public var heading: String?
         public var icon: String
         public var temperature: String
         public var title: String
         public var feelsLike: String?
-        public var cells: [Cell]
+        public var metrics: [Metric]
+        /// Forecast rows, top to bottom.
+        public var rows: [[Cell]]
+        public var isDetailed: Bool { heading != nil }
     }
 
-    public static func weatherCard(_ weather: RoboFrameWeather, cells: Int = 5) -> WeatherCard {
+    public static let compactCells = 5
+    public static let detailedCells = 6
+
+    public static func weatherCard(_ weather: RoboFrameWeather, detailed: Bool = false, now: Date = Date()) -> WeatherCard {
+        let heading = detailed ? "WEATHER · " + weather.name.uppercased() : nil
         guard weather.isAvailable else {
-            return WeatherCard(icon: "❗", temperature: "—", title: "Weather unavailable", feelsLike: nil, cells: [])
+            return WeatherCard(heading: heading, icon: "❗", temperature: "—", title: "Weather unavailable",
+                               feelsLike: nil, metrics: [], rows: [])
         }
-        let (rows, isHourly) = weather.compactForecast
+        func cells(_ rows: [RoboFrameWeather.Forecast], hourly: Bool, count: Int) -> [WeatherCard.Cell] {
+            let today = clock(now).date
+            return rows.prefix(count).map { row in
+                let precipitation = detailed ? row.precipitation.flatMap { $0 > 0 ? number($0) + suffix(weather.units.precipitation) : nil } : nil
+                return WeatherCard.Cell(
+                    label: !hourly && clock(row.date).date == today ? "Today" : forecastLabel(row.date, hourly: hourly),
+                    icon: RoboFrameWeather.emoji(row.condition),
+                    temperature: weather.formatted(row.temperature, unit: "°"),
+                    low: hourly ? nil : row.low.map { weather.formatted($0, unit: "°") },
+                    rain: row.rainChance.flatMap { $0 >= 20 ? "\(Int($0.rounded()))%" : nil },
+                    precipitation: precipitation
+                )
+            }
+        }
+        let rows: [[WeatherCard.Cell]]
+        if detailed {
+            rows = [cells(weather.hourly, hourly: true, count: detailedCells),
+                    cells(weather.daily, hourly: false, count: detailedCells)].filter { !$0.isEmpty }
+        } else {
+            let (forecast, isHourly) = weather.compactForecast
+            rows = [cells(forecast, hourly: isHourly, count: compactCells)].filter { !$0.isEmpty }
+        }
         return WeatherCard(
+            heading: heading,
             icon: RoboFrameWeather.emoji(weather.condition),
             temperature: weather.formatted(weather.temperature),
             title: RoboFrameWeather.title(weather.condition),
             feelsLike: weather.apparentTemperature.map { "Feels like \(weather.formatted($0))" },
-            cells: rows.prefix(cells).map { row in
-                WeatherCard.Cell(
-                    label: forecastLabel(row.date, hourly: isHourly),
-                    icon: RoboFrameWeather.emoji(row.condition),
-                    temperature: weather.formatted(row.temperature, unit: "°"),
-                    low: isHourly ? nil : row.low.map { weather.formatted($0, unit: "°") },
-                    rain: row.rainChance.flatMap { $0 >= 20 ? "\(Int($0.rounded()))%" : nil }
-                )
-            }
+            metrics: detailed ? metrics(weather) : [],
+            rows: rows
         )
     }
+
+    /// Spatial Home's measurement tiles, for the ones the entity reports.
+    private static func metrics(_ weather: RoboFrameWeather) -> [WeatherCard.Metric] {
+        let units = weather.units
+        let all: [(String, String, Double?, String, Bool)] = [
+            ("💧", "Humidity", weather.humidity, "%", true),
+            ("💨", "Wind", weather.windSpeed, suffix(units.windSpeed), false),
+            ("🌬️", "Gusts", weather.windGustSpeed, suffix(units.windSpeed), false),
+            ("🔆", "UV index", weather.uvIndex, "", false),
+            ("🌀", "Pressure", weather.pressure, suffix(units.pressure), true),
+            ("👁️", "Visibility", weather.visibility, suffix(units.visibility), false),
+        ]
+        return all.compactMap { icon, label, value, unit, whole in
+            guard let value, value.isFinite else { return nil }
+            return WeatherCard.Metric(icon: icon, label: label, value: (whole ? String(Int(value.rounded())) : number(value)) + unit)
+        }
+    }
+
+    /// At most one decimal, none when it would be `.0`.
+    static func number(_ value: Double) -> String {
+        let tenths = (value * 10).rounded()
+        return tenths.truncatingRemainder(dividingBy: 10) == 0 ? String(Int(tenths / 10)) : String(tenths / 10)
+    }
+
+    private static func suffix(_ unit: String) -> String { unit.isEmpty ? "" : " " + unit }
 
     private static func forecastLabel(_ date: Date, hourly: Bool) -> String {
         let parts = clock(date, seconds: false)

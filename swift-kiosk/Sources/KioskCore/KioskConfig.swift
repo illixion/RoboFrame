@@ -63,6 +63,9 @@ public struct KioskConfig: Equatable, Sendable {
     public var showSensors: Bool
     /// The weather widget, when the server has a weather entity.
     public var showWeather: Bool
+    /// The weather card's full panel (current measurements, hourly and daily
+    /// rows, like Spatial Home's) rather than conditions and one strip.
+    public var showWeatherDetails: Bool
     /// `bright` follows this clock window as well (the web kiosk's night light).
     public var nightLight: KioskNightLight?
     /// Where the menu's choices are saved; nil keeps them for this run only.
@@ -101,6 +104,7 @@ public struct KioskConfig: Equatable, Sendable {
         showDate: Bool = true,
         showSensors: Bool = true,
         showWeather: Bool = true,
+        showWeatherDetails: Bool = true,
         nightLight: KioskNightLight? = nil,
         settingsPath: String? = nil
     ) {
@@ -129,6 +133,7 @@ public struct KioskConfig: Equatable, Sendable {
         self.showDate = showDate
         self.showSensors = showSensors
         self.showWeather = showWeather
+        self.showWeatherDetails = showWeatherDetails
         self.nightLight = nightLight
         self.settingsPath = settingsPath
     }
@@ -237,6 +242,7 @@ public struct KioskConfig: Equatable, Sendable {
             showDate: setting("date", env: "DATE")?.bool ?? true,
             showSensors: setting("sensors", env: "SENSORS")?.bool ?? true,
             showWeather: setting("weather", env: "WEATHER")?.bool ?? true,
+            showWeatherDetails: setting("weatherDetails", env: "WEATHER_DETAILS")?.bool ?? true,
             nightLight: KioskNightLight(
                 start: setting("nightLightStart", env: "NIGHT_LIGHT_START")?.string,
                 end: setting("nightLightEnd", env: "NIGHT_LIGHT_END")?.string
