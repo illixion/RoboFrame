@@ -36,9 +36,9 @@ public enum KioskOverlay {
     /// the web kiosk's: a large icon and temperature with the conditions and
     /// feels-like beside them, over rows of forecast columns. Compact, that
     /// is one row (the next few hours, or days when the entity has no hourly
-    /// forecast). Detailed, it follows Spatial Home's weather panel: a heading
-    /// with the entity's name, the current measurements as tiles, then an
-    /// hourly row and a daily row.
+    /// forecast). Detailed, it follows Spatial Home's weather panel in a denser
+    /// layout: the current measurements as tiles, then an hourly row and a
+    /// daily row.
     public struct WeatherCard: Equatable, Sendable {
         public struct Cell: Equatable, Sendable {
             public var label: String
@@ -47,8 +47,6 @@ public enum KioskOverlay {
             public var low: String?
             /// Shown from 20 % up, like the other frontends.
             public var rain: String?
-            /// Expected precipitation, when above zero (detailed only).
-            public var precipitation: String?
         }
 
         public struct Metric: Equatable, Sendable {
@@ -57,7 +55,7 @@ public enum KioskOverlay {
             public var value: String
         }
 
-        public var heading: String?
+        public var isDetailed: Bool
         public var icon: String
         public var temperature: String
         public var title: String
@@ -65,29 +63,25 @@ public enum KioskOverlay {
         public var metrics: [Metric]
         /// Forecast rows, top to bottom.
         public var rows: [[Cell]]
-        public var isDetailed: Bool { heading != nil }
     }
 
     public static let compactCells = 5
     public static let detailedCells = 6
 
     public static func weatherCard(_ weather: RoboFrameWeather, detailed: Bool = false, now: Date = Date()) -> WeatherCard {
-        let heading = detailed ? "WEATHER · " + weather.name.uppercased() : nil
         guard weather.isAvailable else {
-            return WeatherCard(heading: heading, icon: "❗", temperature: "—", title: "Weather unavailable",
+            return WeatherCard(isDetailed: detailed, icon: "❗", temperature: "—", title: "Weather unavailable",
                                feelsLike: nil, metrics: [], rows: [])
         }
         func cells(_ rows: [RoboFrameWeather.Forecast], hourly: Bool, count: Int) -> [WeatherCard.Cell] {
             let today = clock(now).date
             return rows.prefix(count).map { row in
-                let precipitation = detailed ? row.precipitation.flatMap { $0 > 0 ? number($0) + suffix(weather.units.precipitation) : nil } : nil
                 return WeatherCard.Cell(
                     label: !hourly && clock(row.date).date == today ? "Today" : forecastLabel(row.date, hourly: hourly),
                     icon: RoboFrameWeather.emoji(row.condition),
                     temperature: weather.formatted(row.temperature, unit: "°"),
                     low: hourly ? nil : row.low.map { weather.formatted($0, unit: "°") },
-                    rain: row.rainChance.flatMap { $0 >= 20 ? "\(Int($0.rounded()))%" : nil },
-                    precipitation: precipitation
+                    rain: row.rainChance.flatMap { $0 >= 20 ? "\(Int($0.rounded()))%" : nil }
                 )
             }
         }
@@ -100,7 +94,7 @@ public enum KioskOverlay {
             rows = [cells(forecast, hourly: isHourly, count: compactCells)].filter { !$0.isEmpty }
         }
         return WeatherCard(
-            heading: heading,
+            isDetailed: detailed,
             icon: RoboFrameWeather.emoji(weather.condition),
             temperature: weather.formatted(weather.temperature),
             title: RoboFrameWeather.title(weather.condition),
@@ -115,8 +109,8 @@ public enum KioskOverlay {
         let units = weather.units
         let all: [(String, String, Double?, String, Bool)] = [
             ("💧", "Humidity", weather.humidity, "%", true),
-            ("💨", "Wind", weather.windSpeed, suffix(units.windSpeed), false),
-            ("🌬️", "Gusts", weather.windGustSpeed, suffix(units.windSpeed), false),
+            ("💨", "Wind", weather.windSpeed.map { metersPerSecond($0, from: units.windSpeed) }, " m/s", false),
+            ("🌬️", "Gusts", weather.windGustSpeed.map { metersPerSecond($0, from: units.windSpeed) }, " m/s", false),
             ("🔆", "UV index", weather.uvIndex, "", false),
             ("🌀", "Pressure", weather.pressure, suffix(units.pressure), true),
             ("👁️", "Visibility", weather.visibility, suffix(units.visibility), false),
@@ -125,6 +119,16 @@ public enum KioskOverlay {
             guard let value, value.isFinite else { return nil }
             return WeatherCard.Metric(icon: icon, label: label, value: (whole ? String(Int(value.rounded())) : number(value)) + unit)
         }
+    }
+
+    /// A wind speed in m/s, whatever unit the entity reports. An unknown unit
+    /// is taken to be m/s already.
+    static func metersPerSecond(_ value: Double, from unit: String) -> Double {
+        let factors: [String: Double] = [
+            "m/s": 1, "km/h": 1 / 3.6, "kmh": 1 / 3.6, "mph": 0.44704, "kn": 1852 / 3600, "kt": 1852 / 3600,
+            "ft/s": 0.3048, "in/s": 0.0254, "cm/s": 0.01, "mm/s": 0.001,
+        ]
+        return value * (factors[unit.trimmingCharacters(in: .whitespaces).lowercased()] ?? 1)
     }
 
     /// At most one decimal, none when it would be `.0`.
