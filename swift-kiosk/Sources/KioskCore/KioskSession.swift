@@ -274,6 +274,7 @@ public final class KioskSession {
             var display = engine.displaySettings
             display.delay = TimeInterval(config.intervalMs) / 1_000
             engine.displaySettings = display
+            provider.setDwell(display.delay)
             if connection.isConnected { sendSlideshowConfig() }
         }
         if config.transitionDuration != before.transitionDuration {
@@ -545,6 +546,7 @@ public final class KioskSession {
             var settings = engine.displaySettings
             settings.delay = interval
             engine.displaySettings = settings
+            provider.setDwell(interval)
         }
         if let list = playback.currentList { currentList = list }
         if playback.current != nil, banner == .searchEmpty { banner = nil; onChange?() }

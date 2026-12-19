@@ -44,12 +44,22 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     private var config: KioskConfig
     private let session: URLSession
     private var screen: (width: Int, height: Int)
+    /// How long a video post is shown for when it is shorter than that, in
+    /// seconds: the engine's dwell. The server lengthens a shorter clip to
+    /// cover it (with headroom), so a looping player never wraps in that time.
+    private var dwell: TimeInterval
 
     public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = .shared) {
         self.endpoint = endpoint
         self.config = config
         self.session = session
         self.screen = (config.screenWidth, config.screenHeight)
+        self.dwell = TimeInterval(config.intervalMs) / 1_000
+    }
+
+    /// The slideshow's dwell changed (the menu, or the server's `playback`).
+    public func setDwell(_ seconds: TimeInterval) {
+        dwell = seconds
     }
 
     /// The size stills are requested at. Must match what `slideshowConfig` advertised.
@@ -108,6 +118,9 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
         if let vcodec = config.vcodec {
             options.vcodec = vcodec
             options.videoMaxHeight = config.videoMaxHeight
+            // Half as long again as the dwell: the readiness barrier and a
+            // slow start eat into it, and a wrap is what the repeat avoids.
+            if vcodec == "h264", dwell > 0 { options.videoLoopFor = Int((dwell * 1.5).rounded(.up)) }
         }
         return endpoint.mediaURL(postID: post.id, options: options)
     }
