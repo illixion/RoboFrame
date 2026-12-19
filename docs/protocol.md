@@ -595,7 +595,16 @@ with `sessionIds: ["win1", ..., "win10"]`).
   including H.264 in Matroska, AVI, ASF or FLV. The raw file keeps its
   container, so a client whose player can't open one (`<video>` and
   AVPlayer can't open mkv/avi/wmv/flv) should request `vcodec=h264` or
-  `vcodec=hls` for those instead of the bare URL. Encoded via VideoToolbox when available,
+  `vcodec=hls` for those instead of the bare URL. `loopfor=<seconds>`
+  (with `vcodec=h264`, at most 300) repeats a clip shorter than that inside
+  the encode, up to 120 times, until the file lasts that long: a client
+  that loops short clips with its player (a Pi kiosk's mpv) then never
+  seeks back to the start, which flushes the Pi's hardware decoder and
+  is what occasionally wedges its video firmware. A clip already that
+  long, or of unknown length, is served as is. Each repeat count is its
+  own cache entry (`.xN` in the cache name), and a looped request is
+  always transcoded, even for a source that would otherwise go raw.
+  Encoded via VideoToolbox when available,
   else libx264 `-preset ultrafast`. A cold transcode streams as it
   encodes, and concurrent requests for the same clip share one encode
   (each receives the stream from its first byte). When the transcode

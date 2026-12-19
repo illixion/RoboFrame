@@ -64,7 +64,7 @@ const { Writable } = require('stream');
 // different budgets (a kiosk's 720p30 vs Hypnos's original 0p0fps)
 // don't collide. `0` in either slot means "no cap" (source resolution /
 // frame rate).
-const CACHE_RE = /\.h264(?:\.\d+p)?(?:\.\d+fps)?\.mp4$|\.mjpeg$|\.poster\.jpg$/;
+const CACHE_RE = /\.h264(?:\.\d+p)?(?:\.\d+fps)?(?:\.x\d+)?\.mp4$|\.mjpeg$|\.poster\.jpg$/;
 // HLS variant cache directories: `${id}.hls.${maxHeight}p.${maxFps}fps`.
 const HLS_DIR_RE = /\.hls\.\d+p\.\d+fps$/;
 // Pixel formats the Pi's (and every consumer) H.264 hardware decoder takes.
@@ -74,9 +74,16 @@ const RAW_PIX_FMTS = new Set(['yuv420p', 'yuvj420p']);
 const HLS_IDLE_MS = 30000;
 const READ_CHUNK = 256 * 1024;
 
-function cacheName(id, maxHeight, maxFps) {
-  return `${id}.h264.${maxHeight}p.${maxFps}fps.mp4`;
+// `plays` > 1 is a clip repeated that many times inside the file (see `playsFor`).
+function cacheName(id, maxHeight, maxFps, plays = 1) {
+  return `${id}.h264.${maxHeight}p.${maxFps}fps${plays > 1 ? `.x${plays}` : ''}.mp4`;
 }
+
+// Longest repeat count a looped encode may have, and the longest `loopfor`
+// a client may ask for: a clip of a fraction of a second would otherwise
+// become thousands of copies.
+const MAX_PLAYS = 120;
+const MAX_LOOP_SECONDS = 300;
 
 function mjpegName(id, { w, h, fps, sec }) {
   return `${id}.${w}x${h}.${fps}fps.${sec}s.mjpeg`;
@@ -246,8 +253,8 @@ function createVideoTranscoder({
     return true;
   }
 
-  function cachedFile(id, maxHeight = 1080, maxFps = 30) {
-    const p = path.join(cachePath, cacheName(id, maxHeight, maxFps));
+  function cachedFile(id, maxHeight = 1080, maxFps = 30, plays = 1) {
+    const p = path.join(cachePath, cacheName(id, maxHeight, maxFps, plays));
     return fs.existsSync(p) ? p : null;
   }
 
@@ -260,7 +267,7 @@ function createVideoTranscoder({
       const fp = spawn(probeBin, [
         '-v', 'error',
         '-show_entries',
-        'stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=format_name',
+        'stream=codec_type,codec_name,width,height,avg_frame_rate,pix_fmt,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation:format=format_name,duration',
         '-of', 'json', filePath,
       ], { stdio: ['ignore', 'pipe', 'ignore'] });
       let out = '';
@@ -290,6 +297,8 @@ function createVideoTranscoder({
                 // 3gp) "mov,mp4,m4a,3gp,3g2,mj2".
                 isoBmff: /(^|,)mp4(,|$)/.test(String((probe.format || {}).format_name || '')),
                 hasAudio: streams.some((st) => st.codec_type === 'audio'),
+                // Seconds; 0 when the container doesn't say.
+                duration: Number((probe.format || {}).duration) || 0,
               };
             }
           } catch { /* fall through */ }
@@ -298,6 +307,19 @@ function createVideoTranscoder({
         resolve(info);
       });
     });
+  }
+
+  // How many times a clip is repeated inside one encode so that it lasts at
+  // least `loopFor` seconds, 1 for no repeat. A kiosk that loops a short clip
+  // with the player seeks back to the start on every wrap, which flushes the
+  // Pi's hardware decoder, the call its firmware sometimes never answers.
+  // Playing one long file instead opens and closes the decoder once. Unknown
+  // length, no request, or a clip that already lasts long enough: no repeat.
+  async function playsFor(id, filePath, loopFor) {
+    if (!(loopFor > 0)) return 1;
+    const info = await probeSource(id, filePath);
+    if (!info || !(info.duration > 0.2) || info.duration >= loopFor) return 1;
+    return Math.min(MAX_PLAYS, Math.ceil(Math.min(loopFor, MAX_LOOP_SECONDS) / info.duration));
   }
 
   async function sourceNeedsTranscode(id, filePath, maxHeight = 1080, maxFps = 30) {
@@ -357,7 +379,10 @@ function createVideoTranscoder({
   // software plan forces yuv420p for the encoder.
   // `extraInputs` are further `-i` inputs; they have to sit between the
   // source's input and the output options.
-  function videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat = null, extraInputs = []) {
+  function videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat = null, extraInputs = [], plays = 1) {
+    // `-stream_loop` is an input option: it repeats the source's packets with
+    // continuing timestamps, so nothing is decoded twice from a seek.
+    const repeat = plays > 1 ? ['-stream_loop', String(plays - 1)] : [];
     const outH = outputHeight(info, maxHeight);
     if (plan === 'gpu') {
       const { width, height } = fitSize(info.width, info.height, maxHeight);
@@ -365,20 +390,20 @@ function createVideoTranscoder({
       if (fpsTarget) vf += `,fps=${fpsTarget}`;
       return [
         '-hwaccel', 'videotoolbox', '-hwaccel_output_format', 'videotoolbox_vld',
-        '-i', filePath, ...extraInputs, '-vf', vf, ...videoCodecArgs(encoder, outH),
+        ...repeat, '-i', filePath, ...extraInputs, '-vf', vf, ...videoCodecArgs(encoder, outH),
       ];
     }
     return [
       ...(inputFormat ? ['-f', inputFormat] : []),
-      '-i', filePath, ...extraInputs, '-vf', swScaleFilter(maxHeight, fpsTarget),
+      ...repeat, '-i', filePath, ...extraInputs, '-vf', swScaleFilter(maxHeight, fpsTarget),
       ...videoCodecArgs(encoder, outH), '-pix_fmt', 'yuv420p',
     ];
   }
 
-  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true } = {}) {
+  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true, plays = 1 } = {}) {
     return [
       '-hide_banner', '-loglevel', 'error',
-      ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat),
+      ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat, [], plays),
       '-g', '60',
       ...(audio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2'] : ['-an']),
       // Fragmented MP4: playable from the first bytes, no seekable output
@@ -393,7 +418,7 @@ function createVideoTranscoder({
   // can't stall the encode; viewers tail that file (see `follow`). A clean
   // exit renames it into the cache. The slot is held for the job's whole
   // life, across a GPU→software retry.
-  function startJob(key, id, filePath, info, encoder, maxHeight, maxFps) {
+  function startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays = 1) {
     const finalPath = path.join(cachePath, key);
     const job = {
       kind: 'mp4', key, id, finalPath, tempPath: null,
@@ -429,7 +454,7 @@ function createVideoTranscoder({
         },
         final(cb) { fs.close(fd, () => cb()); },
       });
-      const ff = spawn(ffmpegPath, encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget), {
+      const ff = spawn(ffmpegPath, encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { plays }), {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       job.ff = ff;
@@ -533,8 +558,8 @@ function createVideoTranscoder({
   // Serve the (id, caps) transcode to `res`: join the running encode, or
   // start one. Resolves false without touching `res` when no slot can be
   // had; the caller then chooses between a 503 and the raw file.
-  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30) {
-    const key = cacheName(id, maxHeight, maxFps);
+  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30, plays = 1) {
+    const key = cacheName(id, maxHeight, maxFps, plays);
     let job = jobs.get(key);
     if (!job) {
       const encoder = await detectEncoder();
@@ -543,7 +568,7 @@ function createVideoTranscoder({
       job = jobs.get(key); // started by a concurrent request during the probes
       if (!job) {
         if (!acquireSlot()) return false;
-        job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps);
+        job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays);
       }
     }
     res.setHeader('Content-Type', 'video/mp4');
@@ -885,7 +910,7 @@ function createVideoTranscoder({
   }
 
   return {
-    available, hasFreeSlot, cachedFile, sourceNeedsTranscode, stream,
+    available, hasFreeSlot, cachedFile, playsFor, sourceNeedsTranscode, stream,
     mjpeg, poster, animatedToMp4, hls, hlsDir, touchHls, prune, stats,
   };
 }

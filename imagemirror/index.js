@@ -1059,14 +1059,22 @@ async function processRequestV2(req, res) {
         const vmaxfps = req.query.vmaxfps === '0'
           ? 0 : Math.max(1, Number(req.query.vmaxfps) || 30);
         const capped = vmaxh > 0 || vmaxfps > 0;
-        const cached = videoTranscoder.cachedFile(parts.id, vmaxh, vmaxfps);
+        // `loopfor=<seconds>`: a clip shorter than that is repeated inside the
+        // encode until it lasts that long, so a kiosk that loops short clips
+        // never has to seek its hardware decoder back to the start (that
+        // flush is what wedges a Pi's video firmware). Absent or 0: the clip
+        // as it is.
+        const loopFor = Math.max(0, Number(req.query.loopfor) || 0);
+        const plays = loopFor > 0 ? await videoTranscoder.playsFor(parts.id, filePath, loopFor) : 1;
+        if (cancelled || res.headersSent) return;
+        const cached = videoTranscoder.cachedFile(parts.id, vmaxh, vmaxfps, plays);
         if (cached) {
           streamVideo(req, res, cached, 'video/mp4', parts.id, 'mp4');
           return;
         }
-        if (await videoTranscoder.sourceNeedsTranscode(parts.id, filePath, vmaxh, vmaxfps)) {
+        if (plays > 1 || await videoTranscoder.sourceNeedsTranscode(parts.id, filePath, vmaxh, vmaxfps)) {
           if (cancelled || res.headersSent) return;
-          if (await videoTranscoder.stream(req, res, parts.id, filePath, vmaxh, vmaxfps)) return;
+          if (await videoTranscoder.stream(req, res, parts.id, filePath, vmaxh, vmaxfps, plays)) return;
           if (capped) {
             if (cancelled || res.headersSent) return;
             res.setHeader('Retry-After', '5');

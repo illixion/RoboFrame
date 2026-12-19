@@ -142,6 +142,57 @@ test('cachedFile misses then hits, keyed by height and fps', () => {
     assert.equal(t.cachedFile(99), null);
 });
 
+test('cachedFile keys a looped encode by its repeat count', () => {
+    const dir = tmpDir();
+    const t = createVideoTranscoder({ cachePath: dir, log: quietLog });
+    fs.writeFileSync(path.join(dir, '5.h264.720p.30fps.mp4'), 'x');
+    assert.equal(t.cachedFile(5, 720, 30, 3), null, 'a looped request is not the plain file');
+    fs.writeFileSync(path.join(dir, '5.h264.720p.30fps.x3.mp4'), 'y');
+    assert.equal(t.cachedFile(5, 720, 30, 3), path.join(dir, '5.h264.720p.30fps.x3.mp4'));
+    assert.equal(t.cachedFile(5, 720, 30), path.join(dir, '5.h264.720p.30fps.mp4'));
+});
+
+test('playsFor repeats a short clip to fill loopfor and leaves the rest alone', { skip: !hasFfmpeg() }, async () => {
+    const dir = tmpDir();
+    const src = path.join(dir, 'short.mp4');
+    execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x242:rate=10',
+        '-c:v', 'mpeg4', src,
+    ]);
+    const t = createVideoTranscoder({ cachePath: dir, log: quietLog });
+    assert.equal(await t.playsFor(1, src, 0), 1, 'no loopfor, no repeat');
+    assert.equal(await t.playsFor(1, src, 1), 1, 'a clip already that long');
+    assert.equal(await t.playsFor(1, src, 7), 4, '2 s clip covering 7 s: ceil(7/2) plays');
+    assert.equal(await t.playsFor(2, '/nope.mp4', 7), 1, 'unprobeable source is left as it is');
+});
+
+test('a looped encode lasts loopfor seconds in one fragmented mp4', { skip: !hasFfmpeg() }, async () => {
+    const dir = tmpDir();
+    const src = path.join(dir, 'short.mp4');
+    execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'testsrc=duration=1:size=320x242:rate=10',
+        '-c:v', 'mpeg4', src,
+    ]);
+    const t = createVideoTranscoder({ cachePath: dir, log: quietLog });
+    const plays = await t.playsFor(7, src, 3);
+    assert.equal(plays, 3);
+    const res = fakeRes();
+    assert.equal(await t.stream({}, res, 7, src, 720, 30, plays), true);
+    await new Promise((resolve) => res.on('end', resolve));
+    for (let i = 0; i < 50 && !t.cachedFile(7, 720, 30, plays); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    const cached = t.cachedFile(7, 720, 30, plays);
+    assert.ok(cached, 'the looped encode was committed under its own name');
+    assert.match(path.basename(cached), /\.x3\.mp4$/);
+    const seconds = Number(execFileSync('ffprobe', [
+        '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', cached,
+    ]).toString().trim());
+    assert.ok(seconds >= 2.8 && seconds <= 3.4, 'three plays of a 1 s clip: ' + seconds);
+});
+
 test('prune drops oldest entries beyond the byte cap', async () => {
     const dir = tmpDir();
     const t = createVideoTranscoder({ cachePath: dir, maxCacheBytes: 250, log: quietLog });
