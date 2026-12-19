@@ -116,6 +116,22 @@ final class VideoPlayer: @unchecked Sendable {
 
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
+    /// Verbose mpv lines worth keeping: the decoder's, the player's, and
+    /// FFmpeg's video decoder (prefix `ffmpeg/video`).
+    private static let traceablePrefixes = ["vd", "ffmpeg/video", "cplayer", "hwdec"]
+
+    /// A line for the decoder's open/close timeline, stamped with uptime so
+    /// it lines up with the kernel's `[ seconds ]` log.
+    private func trace(_ line: String) {
+        log("mpv-trace \(String(format: "%.3f", Self.now)) \(line)")
+    }
+
+    /// An mpv message without any URL in it: the media URLs carry the access
+    /// token.
+    static func scrub(_ text: String) -> String {
+        text.replacingOccurrences(of: "https?://[^\\s\"']+", with: "<url>", options: .regularExpression)
+    }
+
     /// `video: false` makes an audio-only player with no render context.
     init?(hwdec: String, video: Bool, log: @escaping (String) -> Void) {
         setlocale(LC_NUMERIC, "C")
@@ -144,7 +160,9 @@ final class VideoPlayer: @unchecked Sendable {
             mpv_terminate_destroy(handle)
             return nil
         }
-        mpv_request_log_messages(handle, "warn")
+        // Verbose enough that `vd`, `ffmpeg` and `cplayer` say when a decoder
+        // opens and closes; `events()` drops the other chatter.
+        mpv_request_log_messages(handle, "v")
         guard video else { return }
 
         // libmpv resolves GL functions through SDL, from the context current on this thread.
@@ -216,11 +234,13 @@ final class VideoPlayer: @unchecked Sendable {
         backlog = []
         switch request {
         case .stop:
+            trace("send stop (loading=\(loading))")
             loading = false
             entryStarted = false
             lock.withLock { entryID = nil; entryResolved = true }
             perform { handle in Self.command(handle, ["stop"]) }
         case .load(let url, let options):
+            trace("send load loop=\(options.loop) keepOpen=\(options.holdLastFrame) (previous load pending=\(loading))")
             paused = false
             loading = true
             loadSentAt = Self.now
@@ -286,19 +306,30 @@ final class VideoPlayer: @unchecked Sendable {
             switch event.pointee.event_id {
             case MPV_EVENT_START_FILE:
                 guard let data = event.pointee.data else { break }
-                backlog.append(.start(data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id))
+                let id = data.assumingMemoryBound(to: mpv_event_start_file.self).pointee.playlist_entry_id
+                trace("event start-file entry=\(id)")
+                backlog.append(.start(id))
+            case MPV_EVENT_FILE_LOADED:
+                trace("event file-loaded")
             case MPV_EVENT_PLAYBACK_RESTART:
+                trace("event playback-restart")
                 backlog.append(.restart)
             case MPV_EVENT_END_FILE:
                 guard let data = event.pointee.data else { break }
                 let end = data.assumingMemoryBound(to: mpv_event_end_file.self).pointee
+                trace("event end-file entry=\(end.playlist_entry_id) reason=\(end.reason.rawValue) error=\(end.error)")
                 backlog.append(.end(end.playlist_entry_id, end.reason, end.error))
             case MPV_EVENT_LOG_MESSAGE:
                 guard let data = event.pointee.data else { break }
                 let message = data.assumingMemoryBound(to: mpv_event_log_message.self).pointee
                 let prefix = message.prefix.map { String(cString: $0) } ?? "mpv"
+                let level = message.log_level
+                // Warnings and errors always; the decoder's and the player's
+                // own lines at info and verbose, which date every open and
+                // close against the kernel's log.
+                guard level.rawValue <= MPV_LOG_LEVEL_WARN.rawValue || Self.traceablePrefixes.contains(where: { prefix.hasPrefix($0) }) else { break }
                 let text = message.text.map { String(cString: $0) } ?? ""
-                log("mpv[\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))")
+                log("mpv[\(prefix)] \(Self.scrub(text.trimmingCharacters(in: .whitespacesAndNewlines)))")
             default:
                 break
             }

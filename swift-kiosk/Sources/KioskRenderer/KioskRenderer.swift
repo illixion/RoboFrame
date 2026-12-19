@@ -178,7 +178,7 @@ public final class KioskRenderer {
         logger.log(.info, "GL \(version, privacy: .public) on \(renderer, privacy: .public), \(width)x\(height), max texture \(maxTextureSize)")
         if !text.hasFont { logger.log(.warning, "no TrueType font found; the overlay is empty") }
 
-        let mpvLog: (String) -> Void = { [logger] line in logger.log(.warning, "\(line)") }
+        let mpvLog: (String) -> Void = { [logger] line in logger.log(.warning, "\(line, privacy: .public)") }
         player = VideoPlayer(hwdec: session.config.hwdec, video: true, log: mpvLog)
         if player == nil { logger.log(.error, "libmpv didn't start; videos are skipped") }
         makePhotoSlots()
