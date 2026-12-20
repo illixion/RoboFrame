@@ -120,6 +120,8 @@ public struct RoboFrameMediaOptions: Hashable, Sendable {
     /// shorter clip inside the encode until it lasts that long, so the player
     /// never seeks back to the start (which flushes a Pi's hardware decoder).
     public var videoLoopFor: Int?
+    /// Upper bound in seconds for an H.264 transcode (`-t` on the server).
+    public var videoMaxSeconds: Int?
     /// The untouched source, for a client that decodes animated formats itself.
     public var rawAnimated: Bool
     /// A video post's first frame as a JPEG (sized by width/height), never
@@ -139,6 +141,7 @@ public struct RoboFrameMediaOptions: Hashable, Sendable {
         videoMaxHeight: Int? = nil,
         videoMaxFPS: Int? = nil,
         videoLoopFor: Int? = nil,
+        videoMaxSeconds: Int? = nil,
         rawAnimated: Bool = false,
         poster: Bool = false
     ) {
@@ -154,6 +157,7 @@ public struct RoboFrameMediaOptions: Hashable, Sendable {
         self.videoMaxHeight = videoMaxHeight
         self.videoMaxFPS = videoMaxFPS
         self.videoLoopFor = videoLoopFor
+        self.videoMaxSeconds = videoMaxSeconds
         self.rawAnimated = rawAnimated
         self.poster = poster
     }
@@ -173,6 +177,7 @@ public struct RoboFrameMediaOptions: Hashable, Sendable {
         number("vmaxh", videoMaxHeight)
         number("vmaxfps", videoMaxFPS)
         number("loopfor", videoLoopFor)
+        number("vmaxsec", videoMaxSeconds)
         flag("rawanimated", rawAnimated)
         flag("poster", poster)
         return items

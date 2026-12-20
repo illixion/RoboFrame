@@ -54,6 +54,7 @@ import datetime
 import io
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -1386,6 +1387,8 @@ class Kiosk:
         if self.cfg["vcodec"]:
             params["vcodec"] = self.cfg["vcodec"]
             params["vmaxh"] = str(self.cfg["video_max_height"])
+            if self.cfg["vcodec"] == "h264" and self.cfg["interval"] > 0:
+                params["vmaxsec"] = str(math.ceil((self.cfg["interval"] / 1000) * 1.5))
         return f"{self.cfg['http_base']}/get?{urllib.parse.urlencode(params)}"
 
     def _spawn_mpv_slideshow(self, url, ipc_path):

@@ -120,7 +120,12 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
             options.videoMaxHeight = config.videoMaxHeight
             // Half as long again as the dwell: the readiness barrier and a
             // slow start eat into it, and a wrap is what the repeat avoids.
-            if vcodec == "h264", dwell > 0 { options.videoLoopFor = Int((dwell * 1.5).rounded(.up)) }
+            // Match vmaxsec to the same budget so long clips stop encoding too.
+            if vcodec == "h264", dwell > 0 {
+                let budget = Int((dwell * 1.5).rounded(.up))
+                options.videoLoopFor = budget
+                options.videoMaxSeconds = budget
+            }
         }
         return endpoint.mediaURL(postID: post.id, options: options)
     }

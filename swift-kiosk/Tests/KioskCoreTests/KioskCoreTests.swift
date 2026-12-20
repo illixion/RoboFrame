@@ -91,7 +91,7 @@ struct KioskMediaURLTests {
     func video() throws {
         let config = KioskConfig(webSocketURL: URL(string: "ws://s:3123/rpc/ws")!, accessToken: "t", deviceId: "d")
         let url = try provider(config).videoURL(for: RoboFramePost(id: 6, ext: "webm"))
-        #expect(url?.absoluteString == "http://s:3123/get?id=6&record=1&vcodec=h264&vmaxh=720&loopfor=23&deviceId=d&token=t")
+        #expect(url?.absoluteString == "http://s:3123/get?id=6&record=1&vcodec=h264&vmaxh=720&loopfor=23&vmaxsec=23&deviceId=d&token=t")
     }
 
     @Test("A video asks the server to repeat a short clip to cover the dwell, with headroom, so the player never wraps")
@@ -99,6 +99,8 @@ struct KioskMediaURLTests {
         let config = KioskConfig(webSocketURL: URL(string: "ws://s:3123/rpc/ws")!, accessToken: "t", deviceId: "d")
         let media = try provider(config)
         media.setDwell(40)
-        #expect(try #require(media.videoURL(for: RoboFramePost(id: 6, ext: "webm"))).absoluteString.contains("&loopfor=60&"))
+        let url = try #require(media.videoURL(for: RoboFramePost(id: 6, ext: "webm"))).absoluteString
+        #expect(url.contains("&loopfor=60&"))
+        #expect(url.contains("&vmaxsec=60&"))
     }
 }
