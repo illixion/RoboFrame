@@ -147,10 +147,9 @@ export function getRenderParams() {
     const { width, height } = getScreenSize();
     const manualBright = Number(params.bright) ? 1 : 0;
     // `?wallpaper=1` composes each frame onto a width×height canvas server-side
-    // (cover-crop when the aspect is close, fit-with-fill otherwise). It relies
-    // on the ratio filter to bias the queue toward matching-aspect posts —
-    // those cover-crop edge-to-edge with no bars — so wallpaper forces the
-    // ratio advert on even when `?ratio` is unset or 0.
+    // (cover-crop when the aspect is close, fit-with-fill otherwise). Ratio
+    // filtering stays controlled by `?ratio` so `?ratio=0&wallpaper=1` accepts
+    // any aspect ratio with wallpaper mode adding the background fill.
     const wallpaper = Number(params.wallpaper) ? 1 : 0;
     return {
         screenWidth: width,
@@ -162,7 +161,7 @@ export function getRenderParams() {
         convert: Number(params.convert) ? 1 : 0,
         lowmem: Number(params.lowmem) === 1 ? 1 : 0,
         wallpaper,
-        ratio: (Number(params.ratio) || wallpaper) ? calculateDisplayRatio(width, height) : null,
+        ratio: Number(params.ratio) ? calculateDisplayRatio(width, height) : null,
     };
 }
 

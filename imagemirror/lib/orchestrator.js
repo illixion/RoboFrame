@@ -386,21 +386,23 @@ function createOrchestrator({
     // send their raw `width/height`; the server owns the tolerance so it can
     // be tuned in one place without reshipping every client. The value comes
     // from config via `getRatioWindow` and is read live on every query, so a
-    // config edit takes effect without a restart. Invalid / out-of-range
-    // values fall back to the default.
+    // config edit takes effect without a restart. `0` disables aspect-ratio
+    // matching entirely; other invalid / out-of-range values fall back to the
+    // default.
     const DEFAULT_RATIO_WINDOW = 0.15;
     function ratioWindow() {
         const v = Number(getRatioWindow ? getRatioWindow() : DEFAULT_RATIO_WINDOW);
-        return Number.isFinite(v) && v > 0 && v < 1 ? v : DEFAULT_RATIO_WINDOW;
+        return Number.isFinite(v) && v >= 0 && v < 1 ? v : DEFAULT_RATIO_WINDOW;
     }
 
     // Resolve a session's ratio advert into { center, lo, hi }. The preferred
     // form is a bare aspect-ratio number (e.g. 1.78) which the server expands
     // by ±ratioWindow(). A legacy `"lo..hi"` range string is honored as-is —
     // its window was already baked in by an older client. Returns null for a
-    // missing or malformed advert.
+    // missing or malformed advert, or when ratioWindow() is 0 (filtering off).
     function parseRatioAdvert(raw) {
         const w = ratioWindow();
+        if (w === 0) return null;
         const expand = (r) => ({ center: r, lo: r * (1 - w), hi: r * (1 + w) });
         if (typeof raw === 'number') {
             return Number.isFinite(raw) && raw > 0 ? expand(raw) : null;

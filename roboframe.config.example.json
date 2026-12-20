@@ -22,7 +22,7 @@
     "slideshow": {
       "_comment": "Slideshow orchestrator tunables. Most are hot-reloaded: editing them in roboframe.config.json takes effect without a server restart (see each key's comment for exceptions).",
       "ratioWindow": 0.15,
-      "_ratioWindowComment": "Aspect-ratio match tolerance. Clients advertise their raw width/height; the server expands it by ±this fraction into the ratio:lo..hi query window (0.15 = ±15%, so a 1.78 display matches 1.51..2.04). Larger = looser cropping match / more candidate images; smaller = stricter. Range (0,1); invalid values fall back to 0.15. Env override: SLIDESHOW_RATIO_WINDOW.",
+      "_ratioWindowComment": "Aspect-ratio match tolerance. Clients advertise their raw width/height; the server expands it by ±this fraction into the ratio:lo..hi query window (0.15 = ±15%, so a 1.78 display matches 1.51..2.04). Set 0 to disable aspect-ratio filtering entirely. Larger = looser cropping match / more candidate images; smaller = stricter. Range [0,1); invalid values fall back to 0.15. Env override: SLIDESHOW_RATIO_WINDOW.",
       "sharedTags": false,
       "_sharedTagsComment": "When true, the active tag-list index and mod tags become one global selection every channel shares regardless of deviceId — a setTagList/setModTags from any session reselects for all displays at once. Distinct from displaySync (which merges playback frames but leaves each channel's query independent). Hot-reloaded. Env override: SLIDESHOW_SHARED_TAGS.",
       "readyTimeoutMs": 15000,
@@ -91,7 +91,7 @@
     "ratioFilter": true,
     "_ratioFilterComment": "When true (default), the kiosk advertises its screen aspect ratio and the server constrains the queue to matching-aspect posts (server.slideshow.ratioWindow tolerance). Set false to show every post regardless of orientation (crop over filter). Env override: RATIO_FILTER.",
     "wallpaper": false,
-    "_wallpaperComment": "When true, /get composes each frame onto a width×height canvas so it always fills the screen (cover-crop when the aspect is close, fit-with-fill otherwise). Relies on and forces ratioFilter on so the queue is biased to matching-aspect posts that cover-crop edge to edge. Env override: WALLPAPER.",
+    "_wallpaperComment": "When true, /get composes each frame onto a width×height canvas so it always fills the screen (cover-crop when the aspect is close, fit-with-fill otherwise). Respects ratioFilter independently so you can set ratioFilter: false to allow any aspect ratio with wallpaper mode adding the background fill. Env override: WALLPAPER.",
     "grabKeyboard": true,
     "_grabKeyboardComment": "When true (default), the kiosk reads the keypad/keyboard directly from /dev/input (evdev) and EVIOCGRABs the devices, instead of relying on X11 keyboard focus. This is what keeps the GPIO keypad and any USB keyboard working while a video is on screen — an mpv window (even embedded via --wid) can take X input focus and otherwise swallow every shortcut for the clip's duration. Requires the process to be in the 'input' group; falls back to the pygame/X-focus path when evdev is unavailable (e.g. macOS). Env override: GRAB_KEYBOARD.",
     "modTags": [],

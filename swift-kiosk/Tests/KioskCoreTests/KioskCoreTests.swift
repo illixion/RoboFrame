@@ -31,6 +31,11 @@ struct KioskConfigTests {
         #expect(config.modTags == ["rating:s"])
         #expect(config.vcodec == "h264")
         #expect(config.wallpaper && config.ratioFilter)
+
+        let anyAspectPath = try write(#"{"accessToken":"t0k","kiosk":{"wallpaper":true,"ratioFilter":false}}"#)
+        defer { try? FileManager.default.removeItem(atPath: anyAspectPath) }
+        let anyAspect = try KioskConfig.load(path: anyAspectPath, environment: [:])
+        #expect(anyAspect.wallpaper && !anyAspect.ratioFilter)
     }
 
     @Test("The environment overrides the file")

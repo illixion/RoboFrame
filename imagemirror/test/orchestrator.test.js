@@ -1354,6 +1354,15 @@ test('ratio window comes from getRatioWindow and is read live on every query', a
     assert.ok(queries.length >= 1, 'requeryAll should rebuild active channels');
     assert.ok(queries.every((q) => /ratio:1\.50\.\.2\.50/.test(q)),
         'the new window must take effect without a restart or re-register');
+
+    // Setting ratioWindow to 0 disables aspect-ratio filtering entirely.
+    window = 0;
+    queries.length = 0;
+    orch.requeryAll();
+    await tick(); await tick();
+    assert.ok(queries.length >= 1, 'requeryAll should rebuild active channels');
+    assert.ok(queries.every((q) => !/ratio:/.test(q)),
+        'ratioWindow of 0 must omit the ratio clause entirely');
 });
 
 test('invalid getRatioWindow values fall back to the 0.15 default', async (t) => {

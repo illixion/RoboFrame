@@ -115,7 +115,7 @@ public struct KioskConfig: Equatable, Sendable {
         self.modTags = modTags
         self.bright = bright
         self.lowmem = lowmem
-        self.ratioFilter = ratioFilter || wallpaper
+        self.ratioFilter = ratioFilter
         self.wallpaper = wallpaper
         self.vcodec = vcodec
         self.videoMaxHeight = videoMaxHeight
