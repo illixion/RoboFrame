@@ -62,3 +62,7 @@ scripts/build-signing.conf
 # Python bytecode (native-kiosk)
 __pycache__/
 *.pyc
+
+# Xcode local user state
+xcuserdata/
+*.xcuserstate
