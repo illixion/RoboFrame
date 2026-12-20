@@ -27,6 +27,7 @@ KioskConfig cfg = {
     .audio_volume = 85,
     .display_sync = 0,
     .ratio_mode = 0,
+    .ken_burns = 1,
 };
 
 void configLoad(void) {
@@ -63,6 +64,7 @@ void configLoad(void) {
         else if (!strcmp(k, "audio_volume"))     cfg.audio_volume = atoi(v);
         else if (!strcmp(k, "display_sync"))     cfg.display_sync = atoi(v);
         else if (!strcmp(k, "ratio_mode"))       cfg.ratio_mode = atoi(v);
+        else if (!strcmp(k, "ken_burns"))        cfg.ken_burns = atoi(v);
     }
     fclose(f);
     if (cfg.dwell_sec < 3) cfg.dwell_sec = 3;
@@ -79,6 +81,7 @@ void configLoad(void) {
     if (cfg.audio_volume > 100) cfg.audio_volume = 100;
     cfg.display_sync = cfg.display_sync ? 1 : 0;
     cfg.ratio_mode = cfg.ratio_mode ? 1 : 0;
+    cfg.ken_burns = cfg.ken_burns ? 1 : 0;
 }
 
 int configSave(void) {
@@ -106,6 +109,7 @@ int configSave(void) {
     fprintf(f, "audio_volume=%d\n", cfg.audio_volume);
     fprintf(f, "display_sync=%d\n", cfg.display_sync ? 1 : 0);
     fprintf(f, "ratio_mode=%d\n", cfg.ratio_mode ? 1 : 0);
+    fprintf(f, "ken_burns=%d\n", cfg.ken_burns ? 1 : 0);
     if (fclose(f) != 0) return -1;
     remove("config.txt");
     return rename("config.txt.tmp", "config.txt");

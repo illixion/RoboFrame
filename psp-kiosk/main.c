@@ -1141,35 +1141,38 @@ static void applySettingDelta(int idx, int dir) {
         if (cfg.fade_ms < 0) cfg.fade_ms = 0;
         if (cfg.fade_ms > 1500) cfg.fade_ms = 1500;
         break;
-    case 8: /* Camera Motion */
+    case 8: /* Ken Burns */
+        cfg.ken_burns = !cfg.ken_burns;
+        break;
+    case 9: /* Camera Motion */
         cfg.cam_enabled = !cfg.cam_enabled;
         break;
-    case 9: /* Cam Pixel Thresh */
+    case 10: /* Cam Pixel Thresh */
         cfg.cam_pixel_thresh += dir * 2;
         if (cfg.cam_pixel_thresh < 4) cfg.cam_pixel_thresh = 4;
         if (cfg.cam_pixel_thresh > 200) cfg.cam_pixel_thresh = 200;
         break;
-    case 10: /* Cam Motion % */
+    case 11: /* Cam Motion % */
         cfg.cam_motion_pct += dir;
         if (cfg.cam_motion_pct < 1) cfg.cam_motion_pct = 1;
         if (cfg.cam_motion_pct > 50) cfg.cam_motion_pct = 50;
         break;
-    case 11: /* Cam Idle Sleep */
+    case 12: /* Cam Idle Sleep */
         cfg.cam_idle_sec += dir * 5;
         if (cfg.cam_idle_sec < 5) cfg.cam_idle_sec = 5;
         if (cfg.cam_idle_sec > 300) cfg.cam_idle_sec = 300;
         break;
-    case 12: /* Alarm Volume */
+    case 13: /* Alarm Volume */
         cfg.alarm_volume += dir * 5;
         if (cfg.alarm_volume < 0) cfg.alarm_volume = 0;
         if (cfg.alarm_volume > 100) cfg.alarm_volume = 100;
         break;
-    case 13: /* Audio Volume */
+    case 14: /* Audio Volume */
         cfg.audio_volume += dir * 5;
         if (cfg.audio_volume < 0) cfg.audio_volume = 0;
         if (cfg.audio_volume > 100) cfg.audio_volume = 100;
         break;
-    case 14: /* Snooze Minutes */
+    case 15: /* Snooze Minutes */
         cfg.alarm_snooze_min += dir;
         if (cfg.alarm_snooze_min < 1) cfg.alarm_snooze_min = 1;
         if (cfg.alarm_snooze_min > 30) cfg.alarm_snooze_min = 30;
@@ -1585,11 +1588,51 @@ static void guInit(void) {
     sceGuDisplay(GU_TRUE);
 }
 
-static void drawSlot(const Slot *s, int alpha) {
+typedef struct {
+    float u, v;
+    unsigned int color;
+    short x, y, z;
+    short pad;
+} SlotVertex;
+
+#define SLOT_VFMT (GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D)
+
+static void drawSlot(const Slot *s, int alpha, float kb_progress) {
     if (!s->w || !s->h || alpha <= 0) return;
     int x0 = (SCR_W - s->w) / 2;
     int y0 = (SCR_H - s->h) / 2;
     unsigned int color = ((unsigned int)alpha << 24) | 0x00FFFFFF;
+
+    float u0 = 0.0f, v0 = 0.0f;
+    float u1 = (float)s->w, v1 = (float)s->h;
+    if (cfg.ken_burns && !s->anim && !s->mjpeg && s->w >= 64 && s->h >= 64) {
+        float p = kb_progress;
+        if (p < 0.0f) p = 0.0f;
+        if (p > 1.0f) p = 1.0f;
+        float e = p * p * (3.0f - 2.0f * p); /* smoothstep */
+
+        unsigned int h = (unsigned int)((unsigned long)s->id * 2654435761u);
+        int zoom_in = (h & 1u) == 0u;
+        int dx_bits = (int)((h >> 1) & 3u);
+        int dy_bits = (int)((h >> 3) & 3u);
+        int dir_x = dx_bits == 0 ? -1 : (dx_bits == 1 ? 1 : 0);
+        int dir_y = dy_bits == 0 ? -1 : (dy_bits == 1 ? 1 : 0);
+        if (dir_x == 0 && dir_y == 0) dir_x = 1;
+
+        const float max_zoom = 1.12f;
+        float z = zoom_in ? (1.0f + (max_zoom - 1.0f) * e)
+                          : (max_zoom - (max_zoom - 1.0f) * e);
+        float cw = (float)s->w / z;
+        float ch = (float)s->h / z;
+        float max_ox = (float)s->w - cw;
+        float max_oy = (float)s->h - ch;
+        float px = dir_x > 0 ? e : (dir_x < 0 ? (1.0f - e) : 0.5f);
+        float py = dir_y > 0 ? e : (dir_y < 0 ? (1.0f - e) : 0.5f);
+        u0 = px * max_ox;
+        v0 = py * max_oy;
+        u1 = u0 + cw;
+        v1 = v0 + ch;
+    }
 
     sceGuEnable(GU_TEXTURE_2D);
     sceGuTexMode(GU_PSM_8888, 0, 0, 0);
@@ -1603,21 +1646,22 @@ static void drawSlot(const Slot *s, int alpha) {
 
     const int STRIP = 32;
     int nstrips = (s->w + STRIP - 1) / STRIP;
-    UiVertex *v = sceGuGetMemory(nstrips * 2 * sizeof(UiVertex));
+    SlotVertex *v = sceGuGetMemory(nstrips * 2 * sizeof(SlotVertex));
+    float du = (u1 - u0) / (float)s->w;
     int i = 0;
     for (int sx = 0; sx < s->w; sx += STRIP) {
         int sw = s->w - sx < STRIP ? s->w - sx : STRIP;
-        v[i].u = sx;           v[i].v = 0;
+        v[i].u = u0 + (float)sx * du;        v[i].v = v0;
         v[i].color = color;
-        v[i].x = x0 + sx;      v[i].y = y0;        v[i].z = 0;
+        v[i].x = x0 + sx;                    v[i].y = y0;        v[i].z = 0; v[i].pad = 0;
         i++;
-        v[i].u = sx + sw;      v[i].v = s->h;
+        v[i].u = u0 + (float)(sx + sw) * du; v[i].v = v1;
         v[i].color = color;
-        v[i].x = x0 + sx + sw; v[i].y = y0 + s->h; v[i].z = 0;
+        v[i].x = x0 + sx + sw;               v[i].y = y0 + s->h; v[i].z = 0; v[i].pad = 0;
         i++;
     }
-    sceKernelDcacheWritebackRange(v, i * sizeof(UiVertex));
-    sceGuDrawArray(GU_SPRITES, UI_VFMT, i, 0, v);
+    sceKernelDcacheWritebackRange(v, i * sizeof(SlotVertex));
+    sceGuDrawArray(GU_SPRITES, SLOT_VFMT, i, 0, v);
 }
 
 /* ------------------------------------------------------------------- main */
@@ -2043,10 +2087,18 @@ int main(void) {
             uiDrawAlertOverlay(font, g_alert_text, g_alert_bg,
                                g_alert_img_pixels, g_alert_img_w, g_alert_img_h);
         } else {
+            float kb_p = 0.0f;
+            if (cfg.dwell_sec > 0 && now >= dwell_start) {
+                kb_p = (float)(now - dwell_start) / (float)(tick_freq * (u64)cfg.dwell_sec);
+                if (kb_p > 1.0f) kb_p = 1.0f;
+            }
+            static float fade_kb_p = 0.0f;
+            if (fade_step == 0) fade_kb_p = kb_p;
+
             if (fade_step >= 0) {
                 int a = fade_step * 255 / fade_frames;
-                drawSlot(&g_slot[g_front], 255 - a);
-                drawSlot(&g_slot[g_front ^ 1], a);
+                drawSlot(&g_slot[g_front], 255 - a, fade_kb_p);
+                drawSlot(&g_slot[g_front ^ 1], a, 0.0f);
                 if (fade_step++ >= fade_frames) {
                     g_front ^= 1;
                     g_incoming = 0;
@@ -2072,7 +2124,7 @@ int main(void) {
                     sceRtcGetCurrentTick(&dwell_start);
                 }
             } else {
-                drawSlot(&g_slot[g_front], 255);
+                drawSlot(&g_slot[g_front], 255, kb_p);
             }
 
             if (g_status[0] && g_status_until && now >= g_status_until) {

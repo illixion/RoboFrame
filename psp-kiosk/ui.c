@@ -561,6 +561,7 @@ void uiDrawSettingsOverlay(intraFont *font, int sel, int brightness_pct,
         "Brightness",
         "Slide Interval",
         "Fade Duration",
+        "Ken Burns",
         "Camera Motion",
         "Cam Pixel Thresh",
         "Cam Motion %",
@@ -579,13 +580,14 @@ void uiDrawSettingsOverlay(intraFont *font, int sel, int brightness_pct,
     snprintf(vals[5],  sizeof(vals[5]),  "%d%%", brightness_pct);
     snprintf(vals[6],  sizeof(vals[6]),  "%ds", cfg.dwell_sec);
     snprintf(vals[7],  sizeof(vals[7]),  "%dms", cfg.fade_ms);
-    snprintf(vals[8],  sizeof(vals[8]),  "%s", cfg.cam_enabled ? "ON" : "OFF");
-    snprintf(vals[9],  sizeof(vals[9]),  "%d", cfg.cam_pixel_thresh);
-    snprintf(vals[10], sizeof(vals[10]), "%d%%", cfg.cam_motion_pct);
-    snprintf(vals[11], sizeof(vals[11]), "%ds", cfg.cam_idle_sec);
-    snprintf(vals[12], sizeof(vals[12]), "%d%%", cfg.alarm_volume);
-    snprintf(vals[13], sizeof(vals[13]), "%d%%", cfg.audio_volume);
-    snprintf(vals[14], sizeof(vals[14]), "%dm", cfg.alarm_snooze_min);
+    snprintf(vals[8],  sizeof(vals[8]),  "%s", cfg.ken_burns ? "ON" : "OFF");
+    snprintf(vals[9],  sizeof(vals[9]),  "%s", cfg.cam_enabled ? "ON" : "OFF");
+    snprintf(vals[10], sizeof(vals[10]), "%d", cfg.cam_pixel_thresh);
+    snprintf(vals[11], sizeof(vals[11]), "%d%%", cfg.cam_motion_pct);
+    snprintf(vals[12], sizeof(vals[12]), "%ds", cfg.cam_idle_sec);
+    snprintf(vals[13], sizeof(vals[13]), "%d%%", cfg.alarm_volume);
+    snprintf(vals[14], sizeof(vals[14]), "%d%%", cfg.audio_volume);
+    snprintf(vals[15], sizeof(vals[15]), "%dm", cfg.alarm_snooze_min);
 
     char posbuf[24];
     snprintf(posbuf, sizeof(posbuf), "%d / %d", sel + 1, SETTINGS_COUNT);

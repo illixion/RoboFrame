@@ -24,6 +24,7 @@ typedef struct {
     int  audio_volume;      /* 0..100 for network playAudio */
     int  display_sync;      /* 1 = claim displaySync on connect */
     int  ratio_mode;        /* 0 = match 16:9 (1.765), 1 = any aspect */
+    int  ken_burns;         /* 1 = slow zoom/pan on still images */
 } KioskConfig;
 
 extern KioskConfig cfg;

@@ -50,7 +50,7 @@ void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on,
                        unsigned long wifi_uptime_sec);
 
 /* Full-screen persistent Settings overlay. */
-#define SETTINGS_COUNT 15
+#define SETTINGS_COUNT 16
 void uiDrawSettingsOverlay(intraFont *font, int sel, int brightness_pct,
                            int display_sync_active);
 
