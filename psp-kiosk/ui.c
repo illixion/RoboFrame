@@ -467,7 +467,9 @@ void uiDrawTagListOverlay(intraFont *font, int count, int sel,
                    "UP/DOWN change   X apply   O cancel");
 }
 
-void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on) {
+void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on,
+                       int wifi_up, int wifi_strength, int wifi_channel,
+                       unsigned long wifi_uptime_sec) {
     if (!font) return;
     uiDrawRect(16, 12, SCR_W - 16, SCR_H - 12, COL_PANEL);
     uiDrawBorder(16, 12, SCR_W - 16, SCR_H - 12, 2, 0xFF405070u);
@@ -476,9 +478,29 @@ void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on) {
     intraFontSetStyle(font, 0.88f, COL_WHITE, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
     intraFontPrint(font, 30.0f, 35.0f, "Button Guide");
 
-    char hud[48];
+    char wbuf[64];
+    unsigned int wcol = COL_RED;
+    if (wifi_up) {
+        unsigned long hh = wifi_uptime_sec / 3600;
+        unsigned long mm = (wifi_uptime_sec % 3600) / 60;
+        unsigned long ss = wifi_uptime_sec % 60;
+        if (wifi_strength >= 65) wcol = COL_GREEN;
+        else if (wifi_strength >= 35) wcol = COL_YELLOW;
+        if (hh > 0)
+            snprintf(wbuf, sizeof(wbuf), "WiFi %d%% ch%d  up %lu:%02lu:%02lu",
+                     wifi_strength, wifi_channel, hh, mm, ss);
+        else
+            snprintf(wbuf, sizeof(wbuf), "WiFi %d%% ch%d  up %02lu:%02lu",
+                     wifi_strength, wifi_channel, mm, ss);
+    } else {
+        snprintf(wbuf, sizeof(wbuf), "WiFi offline");
+    }
+    intraFontSetStyle(font, 0.62f, wcol, 0xFF000000, 0.0f, INTRAFONT_ALIGN_CENTER);
+    intraFontPrint(font, SCR_W / 2 + 12, 34.0f, wbuf);
+
+    char hud[32];
     snprintf(hud, sizeof(hud), "HUD: %s", (clock_on || weather_on) ? "ON" : "OFF");
-    intraFontSetStyle(font, 0.65f, COL_YELLOW, 0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
+    intraFontSetStyle(font, 0.62f, COL_YELLOW, 0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
     intraFontPrint(font, SCR_W - 30, 34.0f, hud);
 
     static const char *LEFT[][2] = {

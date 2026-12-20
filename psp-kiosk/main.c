@@ -239,6 +239,9 @@ static volatile int g_last_cam_vis = -1;      /* last reported visibility */
 static int g_hw_display = 0;
 static volatile int g_net_ready = 0;
 static char g_local_ip[32] = "unknown";
+static volatile int g_wifi_strength = 0;
+static volatile int g_wifi_channel = 0;
+static u64 g_wifi_up_tick = 0;
 
 /* Outgoing WS message queue (thread-safe SPSC-style ring). */
 #define OUTQ_N 12
@@ -1269,6 +1272,14 @@ drop:
     return 0;
 }
 
+static void updateWifiTelemetry(void) {
+    union SceNetApctlInfo info;
+    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_STRENGTH, &info) == 0)
+        g_wifi_strength = (int)info.strength;
+    if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_CHANNEL, &info) == 0)
+        g_wifi_channel = (int)info.channel;
+}
+
 static int wifiEnsureConnected(void) {
     int state = 0;
     if (sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP) {
@@ -1276,12 +1287,17 @@ static int wifiEnsureConnected(void) {
             union SceNetApctlInfo info;
             if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
                 snprintf(g_local_ip, sizeof(g_local_ip), "%s", info.ip);
+            sceRtcGetCurrentTick(&g_wifi_up_tick);
             g_net_ready = 1;
         }
+        updateWifiTelemetry();
         return 0;
     }
 
     g_net_ready = 0;
+    g_wifi_up_tick = 0;
+    g_wifi_strength = 0;
+    g_wifi_channel = 0;
     setToast("wifi: reconnecting", 1, 3000);
     sceNetApctlDisconnect();
     sceKernelDelayThread(800 * 1000);
@@ -1302,6 +1318,8 @@ static int wifiEnsureConnected(void) {
         snprintf(msg, sizeof(msg), "connected: %s", info.ip);
         setStatus(msg, 0);
     }
+    sceRtcGetCurrentTick(&g_wifi_up_tick);
+    updateWifiTelemetry();
     g_net_ready = 1;
     return 0;
 }
@@ -1395,11 +1413,16 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
                  "  relaunch | quit\n");
     } else if (!strcmp(cmd, "status")) {
         int hwb = g_hw_display ? kdispGetBrightness() : -1;
+        u64 snow = 0, sfreq = sceRtcGetTickResolution();
+        sceRtcGetCurrentTick(&snow);
+        unsigned long wup = (g_net_ready && g_wifi_up_tick && snow >= g_wifi_up_tick)
+            ? (unsigned long)((snow - g_wifi_up_tick) / sfreq) : 0;
         snprintf(reply, rlen,
-                 "ip=%s ws=%d display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
+                 "ip=%s rssi=%d%% ch=%d up=%lus ws=%d display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
                  "cam=%s active=%d motion=%d (%d%%) frames=%lu\n"
                  "front_id=%ld ui=%d alert=%d alarm_ringing=%d audio=%d\n",
-                 g_local_ip, g_ws_up, g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
+                 g_local_ip, g_wifi_strength, g_wifi_channel, wup,
+                 g_ws_up, g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
                  g_cam_status.state, g_cam_status.active, g_cam_status.motion_detected,
                  g_cam_status.last_motion_pct, g_cam_status.frames,
                  g_slot[g_front].id, g_ui_mode, g_alert_active,
@@ -2066,7 +2089,10 @@ int main(void) {
                                      (list_sel >= 0 && list_sel < LISTS_MAX)
                                          ? g_list_preview[list_sel] : NULL);
             } else if (g_ui_mode == UI_HELP) {
-                uiDrawHelpOverlay(font, cfg.clock_on, cfg.weather_on);
+                unsigned long wup = (g_net_ready && g_wifi_up_tick && now >= g_wifi_up_tick)
+                    ? (unsigned long)((now - g_wifi_up_tick) / tick_freq) : 0;
+                uiDrawHelpOverlay(font, cfg.clock_on, cfg.weather_on,
+                                  g_net_ready, g_wifi_strength, g_wifi_channel, wup);
             } else if (g_ui_mode == UI_SETTINGS) {
                 int bpct = (g_brightness * 100 + 127) / 255;
                 uiDrawSettingsOverlay(font, g_settings_sel, bpct, g_we_are_driver);

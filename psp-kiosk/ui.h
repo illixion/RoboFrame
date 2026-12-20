@@ -45,7 +45,9 @@ void uiDrawTagListOverlay(intraFont *font, int count, int sel,
                           const char *preview);
 
 /* Quick button guide overlay. */
-void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on);
+void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on,
+                       int wifi_up, int wifi_strength, int wifi_channel,
+                       unsigned long wifi_uptime_sec);
 
 /* Full-screen persistent Settings overlay. */
 #define SETTINGS_COUNT 15
