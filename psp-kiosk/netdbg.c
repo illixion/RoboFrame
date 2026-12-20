@@ -1,6 +1,7 @@
 #include "netdbg.h"
 #include "netdbg_sec.h"
 #include "crypto_core.h"
+#include "time_sync.h"
 
 #include <pspkernel.h>
 #include <psprtc.h>
@@ -87,7 +88,7 @@ int netdbgIsEncrypted(void) {
 
 void netdbgLog(const char *fmt, ...) {
     ScePspDateTime t;
-    sceRtcGetCurrentClockLocalTime(&t);
+    timeSyncGetLocal(&t);
 
     char line[320];
     int prefix = snprintf(line, sizeof(line), "[%02d:%02d:%02d] ",

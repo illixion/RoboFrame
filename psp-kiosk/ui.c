@@ -2,6 +2,7 @@
 #include "config.h"
 #include "weather.h"
 #include "alarm.h"
+#include "time_sync.h"
 
 #include <pspkernel.h>
 #include <pspgu.h>
@@ -182,7 +183,7 @@ void uiDrawHud(intraFont *font, int clock_on, float clock_size, int weather_on) 
     /* Bottom-right clock + optional next-alarm indicator. */
     if (clock_on) {
         ScePspDateTime t;
-        sceRtcGetCurrentClockLocalTime(&t);
+        timeSyncGetLocal(&t);
         char clk[16];
         snprintf(clk, sizeof(clk), "%02d:%02d", t.hour, t.minute);
         intraFontSetStyle(font, clock_size, 0xEEFFFFFF, 0xFF000000,
@@ -320,7 +321,7 @@ void uiDrawAlarmOverlay(intraFont *font, int sel, int edit_field) {
     intraFontPrint(font, 26.0f, 35.0f, "Alarms");
 
     ScePspDateTime now;
-    sceRtcGetCurrentClockLocalTime(&now);
+    timeSyncGetLocal(&now);
     char nbuf[32];
     snprintf(nbuf, sizeof(nbuf), "Now %02d:%02d", now.hour, now.minute);
     intraFontSetStyle(font, 0.72f, COL_YELLOW, 0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
@@ -391,7 +392,7 @@ void uiDrawAlarmRinging(intraFont *font, int frame_count, int snooze_min) {
     if (!font) return;
 
     ScePspDateTime now;
-    sceRtcGetCurrentClockLocalTime(&now);
+    timeSyncGetLocal(&now);
     char tbuf[16];
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d", now.hour, now.minute);
 

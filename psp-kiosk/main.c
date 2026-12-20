@@ -34,6 +34,7 @@
 #include "config.h"
 #include "crypto_core.h"
 #include "tls_client.h"
+#include "time_sync.h"
 #include "ws.h"
 #include "netdbg.h"
 #include "weather.h"
@@ -391,6 +392,19 @@ static int httpGetHost(const char *host, int port, int use_tls, const char *path
     int content_length = -1;
     char *p;
     if ((p = findHeader(hdr, "\r\ncontent-length:"))) content_length = atoi(p + 17);
+    if ((p = findHeader(hdr, "\r\ndate:")) &&
+        !strcmp(host, cfg.host) && port == cfg.port) {
+        char dbuf[64];
+        p += 7;
+        while (*p == ' ') p++;
+        int i = 0;
+        while (p[i] && p[i] != '\r' && p[i] != '\n' && i < (int)sizeof(dbuf) - 1) {
+            dbuf[i] = p[i];
+            i++;
+        }
+        dbuf[i] = 0;
+        timeSyncFromHttpDate(dbuf, conn.is_tls);
+    }
     if ((p = findHeader(hdr, "\r\ncontent-type:")) && ctype_len > 0) {
         p += 15;
         while (*p == ' ') p++;
@@ -1355,6 +1369,7 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
                  "  stop              - stop audio playback\n"
                  "  alarm list|test|dismiss|add HH:MM\n"
                  "  weather           - print current weather\n"
+                 "  time              - print synced clock status\n"
                  "  ui slideshow|weather|alarms\n"
                  "  put <file> <size> - upload EBOOT.PBP/kdisp.prx/config.txt\n"
                  "  relaunch | quit\n");
@@ -1365,11 +1380,12 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         unsigned long wup = (g_net_ready && g_wifi_up_tick && snow >= g_wifi_up_tick)
             ? (unsigned long)((snow - g_wifi_up_tick) / sfreq) : 0;
         snprintf(reply, rlen,
-                 "ip=%s rssi=%d%% ch=%d up=%lus ws=%d tls=%d sec=%s display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
+                 "ip=%s rssi=%d%% ch=%d up=%lus ws=%d tls=%d sec=%s tsync=%d display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
                  "cam=%s active=%d motion=%d (%d%%) frames=%lu\n"
                  "front_id=%ld ui=%d alert=%d alarm_ringing=%d audio=%d\n",
                  g_local_ip, g_wifi_strength, g_wifi_channel, wup,
                  g_ws_up, cfg.tls, netdbgIsEncrypted() ? "rfs1" : "plain",
+                 timeSyncIsSynced(),
                  g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
                  g_cam_status.state, g_cam_status.active, g_cam_status.motion_detected,
                  g_cam_status.last_motion_pct, g_cam_status.frames,
@@ -1453,9 +1469,13 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
                             db, g_alarms.items[i].label);
         }
         if (g_alarms.count == 0) snprintf(reply, rlen, "(no alarms)\n");
+    } else if (!strcmp(cmd, "time")) {
+        char tbuf[128];
+        timeSyncStatus(tbuf, sizeof(tbuf));
+        snprintf(reply, rlen, "%s\n", tbuf);
     } else if (!strcmp(cmd, "alarm test")) {
         ScePspDateTime now;
-        sceRtcGetCurrentClockLocalTime(&now);
+        timeSyncGetLocal(&now);
         alarmTriggerTest(&now, "Debug test alarm");
         audioSetAlarmRinging(1);
         applyDisplayPower(1, 1);
@@ -1727,7 +1747,7 @@ int main(void) {
     while (g_running && !netdbgShouldRelaunch()) {
         frame_count++;
         ScePspDateTime rtc_now;
-        sceRtcGetCurrentClockLocalTime(&rtc_now);
+        timeSyncGetLocal(&rtc_now);
 
         /* --- alarm check (once per second) --- */
         if (rtc_now.second != last_alarm_sec) {

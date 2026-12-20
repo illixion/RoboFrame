@@ -1,6 +1,6 @@
 TARGET = pspkiosk
 OBJS = main.o ws.o config.o netdbg.o netdbg_sec.o crypto_core.o tls_client.o \
-       weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
+       time_sync.o weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall
