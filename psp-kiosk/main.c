@@ -1123,10 +1123,14 @@ static void applySettingDelta(int idx, int dir) {
         }
         break;
     }
-    case 6: /* Dwell Seconds */
-        cfg.dwell_sec += dir * 5;
-        if (cfg.dwell_sec < 5) cfg.dwell_sec = 5;
-        if (cfg.dwell_sec > 120) cfg.dwell_sec = 120;
+    case 6: /* Slide Interval (s) */
+        if (dir > 0) {
+            cfg.dwell_sec += cfg.dwell_sec < 10 ? 1 : (cfg.dwell_sec < 60 ? 5 : 15);
+        } else {
+            cfg.dwell_sec -= cfg.dwell_sec <= 10 ? 1 : (cfg.dwell_sec <= 60 ? 5 : 15);
+        }
+        if (cfg.dwell_sec < 3) cfg.dwell_sec = 3;
+        if (cfg.dwell_sec > 300) cfg.dwell_sec = 300;
         enqueueSlideshowConfig();
         break;
     case 7: /* Fade Duration */
