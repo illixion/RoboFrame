@@ -1075,6 +1075,33 @@ static int wsThread(SceSize args, void *argp) {
         g_ws_up = 1;
         setToast("sync: connected", 0, 2000);
 
+        /* Proactively report initial state so HA/MQTT discovery creates all
+         * entities (backlight, suppress, motion, connected) immediately. */
+        {
+            char msg[224];
+            if (g_hw_display && g_display_on) {
+                int hwb = kdispGetBrightness();
+                if (hwb >= 0 && hwb <= 100)
+                    g_brightness = (hwb * 255 + 50) / 100;
+            }
+            snprintf(msg, sizeof(msg),
+                     "{\"sessionId\":\"" SESSION_ID "\",\"action\":\"present\","
+                     "\"payload\":{\"deviceId\":\"%s\",\"present\":%s}}",
+                     cfg.device_id, g_display_on ? "true" : "false");
+            wsEnqueue(msg);
+            snprintf(msg, sizeof(msg),
+                     "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\","
+                     "\"state\":\"%s\",\"brightness\":%d}}",
+                     cfg.device_id, g_display_on ? "on" : "off", (int)g_brightness);
+            wsEnqueue(msg);
+            reportSuppressState(g_suppressed);
+            int vis = cameraWantDisplayOn();
+            if (vis >= 0) {
+                g_last_cam_vis = vis;
+                reportVisibility(vis);
+            }
+        }
+
         static char rxbuf[32 * 1024];
         u64 last_rx, now, freq = sceRtcGetTickResolution();
         sceRtcGetCurrentTick(&last_rx);
@@ -1449,8 +1476,12 @@ int main(void) {
     SceUID kmod = sceKernelLoadModule("kdisp.prx", 0, NULL);
     if (kmod >= 0) {
         int st;
-        if (sceKernelStartModule(kmod, 0, NULL, &st, NULL) >= 0)
+        if (sceKernelStartModule(kmod, 0, NULL, &st, NULL) >= 0) {
             g_hw_display = 1;
+            int hwb = kdispGetBrightness();
+            if (hwb >= 0 && hwb <= 100)
+                g_brightness = (hwb * 255 + 50) / 100;
+        }
     }
     setToast(!g_hw_display          ? "display: soft blank (no kdisp)"
              : kdispHasLcdPower()   ? "display: backlight control"
