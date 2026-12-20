@@ -31,8 +31,21 @@ weather=1
 # 1 = ask the server for lower JPEG quality (smaller downloads over 802.11b).
 lowmem=1
 
-# TCP network debug console port (connect via `nc <psp-ip> 9999`; 0 disables).
+# TCP network debug console port (0 disables).
+# Generate a 256-bit key with: python3 scripts/keygen.py
 debug_port=9999
+netdbg_key=
+# Set netdbg_insecure=1 only for temporary plaintext recovery (not recommended).
+# netdbg_insecure=0
+
+# Transport layer security (TLS 1.2: X25519 + ChaCha20-Poly1305 preferred).
+# When tls=1, set at least one of: tls_ca, tls_pin (64-hex SHA-256 leaf cert),
+# or tls_psk (64-hex ECDHE-PSK key).
+tls=0
+# tls_ca=ca.pem
+# tls_pin=
+# tls_psk=
+# tls_psk_id=psp-kiosk
 
 # Go!Cam (PSP-300/450) motion detection to wake/sleep the LCD.
 cam_enabled=1

@@ -1,5 +1,10 @@
 # Per-install config (contains the access token)
 config.txt
+# CSPRNG persisted entropy seed
+seed.bin
+# Local TLS certs/keys
+*.pem
+*.key
 # PPSSPP's open-source firmware font substitute, copied locally for
 # emulator testing — not ours to redistribute
 ltn0.pgf

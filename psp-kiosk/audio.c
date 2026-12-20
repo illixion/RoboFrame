@@ -1,6 +1,7 @@
 #include "audio.h"
 #include "config.h"
 #include "netdbg.h"
+#include "tls_client.h"
 
 #include <pspkernel.h>
 #include <pspaudio.h>
@@ -53,16 +54,19 @@ int audioIsPlayingUrl(void) {
 }
 
 static int parseUrl(const char *url, char *host, int hostlen, int *port,
-                    char *path, int pathlen) {
+                    int *use_tls, char *path, int pathlen) {
     if (url[0] == '/') {
         snprintf(host, hostlen, "%s", cfg.host);
         *port = cfg.port;
+        *use_tls = cfg.tls;
         snprintf(path, pathlen, "%s", url);
         return 0;
     }
     const char *p = NULL;
-    if (!strncmp(url, "http://", 7)) p = url + 7;
-    else return -1; /* PSP has no TLS stack here for arbitrary HTTPS audio */
+    int def_port = 80;
+    if (!strncmp(url, "https://", 8)) { p = url + 8; *use_tls = 1; def_port = 443; }
+    else if (!strncmp(url, "http://", 7)) { p = url + 7; *use_tls = 0; def_port = 80; }
+    else return -1;
 
     const char *slash = strchr(p, '/');
     const char *host_end = slash ? slash : p + strlen(p);
@@ -73,40 +77,16 @@ static int parseUrl(const char *url, char *host, int hostlen, int *port,
         memcpy(host, p, hlen);
         host[hlen] = 0;
         *port = atoi(colon + 1);
-        if (*port <= 0) *port = 80;
+        if (*port <= 0) *port = def_port;
     } else {
         int hlen = (int)(host_end - p);
         if (hlen >= hostlen) hlen = hostlen - 1;
         memcpy(host, p, hlen);
         host[hlen] = 0;
-        *port = 80;
+        *port = def_port;
     }
     snprintf(path, pathlen, "%s", slash ? slash : "/");
     return 0;
-}
-
-static int audioResolve(const char *host, struct in_addr *out) {
-    if (inet_aton(host, out)) return 0;
-    int rid = -1;
-    char rbuf[1024];
-    if (sceNetResolverCreate(&rid, rbuf, sizeof(rbuf)) < 0) return -1;
-    int rc = sceNetResolverStartNtoA(rid, host, out, 5 * 1000 * 1000, 3);
-    sceNetResolverDelete(rid);
-    return rc;
-}
-
-static int recvWait(int s, void *buf, int len) {
-    for (;;) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(s, &rf);
-        struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
-        int r = select(s + 1, &rf, NULL, NULL, &tv);
-        if (r <= 0) return -1;
-        int n = recv(s, buf, len, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        return n;
-    }
 }
 
 static char *findHeaderCI(char *h, const char *needle) {
@@ -122,62 +102,50 @@ static int httpFetchAudio(const char *url, unsigned char **out_buf, int *out_len
     if (ctype_len > 0) ctype[0] = 0;
 
     char host[128], path[512];
-    int port = 80;
-    if (parseUrl(url, host, sizeof(host), &port, path, sizeof(path)) < 0) {
+    int port = 80, use_tls = 0;
+    if (parseUrl(url, host, sizeof(host), &port, &use_tls, path, sizeof(path)) < 0) {
         netdbgLog("audio: unsupported URL scheme: %s", url);
         return -1;
     }
 
-    struct in_addr addr;
-    if (audioResolve(host, &addr) < 0) {
-        netdbgLog("audio: DNS failed for %s", host);
+    PspConn conn;
+    char err[96] = "";
+    if (pspConnOpen(&conn, host, port, use_tls, 10, err, sizeof(err)) < 0) {
+        netdbgLog("audio: connect failed for %s (%s)", host, err);
         return -1;
     }
 
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s < 0) return -1;
-
-    struct sockaddr_in sin;
-    memset(&sin, 0, sizeof(sin));
-    sin.sin_family = AF_INET;
-    sin.sin_port = htons(port);
-    sin.sin_addr = addr;
-    if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
-        if (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK) {
-            fd_set wf;
-            FD_ZERO(&wf);
-            FD_SET(s, &wf);
-            struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
-            if (select(s + 1, NULL, &wf, NULL, &tv) <= 0) { close(s); return -1; }
-        } else {
-            close(s);
-            return -1;
-        }
+    char tok_hdr[192] = "";
+    if (cfg.token[0] && !strcmp(host, cfg.host) && port == cfg.port) {
+        snprintf(tok_hdr, sizeof(tok_hdr), "X-RoboFrame-Token: %s\r\n", cfg.token);
     }
 
-    char req[768];
+    char req[960];
     int rl = snprintf(req, sizeof(req),
                       "GET %s HTTP/1.1\r\nHost: %s:%d\r\n"
-                      "User-Agent: RoboFramePSP/1.0\r\nConnection: close\r\n\r\n",
-                      path, host, port);
-    send(s, req, rl, 0);
+                      "User-Agent: RoboFramePSP/2.0\r\n%sConnection: close\r\n\r\n",
+                      path, host, port, tok_hdr);
+    if (pspConnSendAll(&conn, req, rl, 10) != rl) {
+        pspConnClose(&conn);
+        return -1;
+    }
 
     char hdr[4096];
     int hlen = 0, body_start = -1;
     while (hlen < (int)sizeof(hdr) - 1) {
-        int n = recvWait(s, hdr + hlen, sizeof(hdr) - 1 - hlen);
+        int n = pspConnRecvWait(&conn, hdr + hlen, sizeof(hdr) - 1 - hlen, 10000);
         if (n <= 0) break;
         hlen += n;
         hdr[hlen] = 0;
         char *sep = strstr(hdr, "\r\n\r\n");
         if (sep) { body_start = (int)(sep - hdr) + 4; break; }
     }
-    if (body_start < 0) { close(s); return -1; }
+    if (body_start < 0) { pspConnClose(&conn); return -1; }
 
     int status = atoi(hdr + 9);
     if (status != 200) {
         netdbgLog("audio: HTTP %d fetching %s", status, path);
-        close(s);
+        pspConnClose(&conn);
         return -1;
     }
 
@@ -195,31 +163,31 @@ static int httpFetchAudio(const char *url, unsigned char **out_buf, int *out_len
     int cap = clen > 0 ? clen : 128 * 1024;
     if (cap > MAX_AUDIO_BYTES) {
         netdbgLog("audio: file too large (%d bytes)", cap);
-        close(s);
+        pspConnClose(&conn);
         return -1;
     }
     unsigned char *body = malloc(cap);
-    if (!body) { close(s); return -1; }
+    if (!body) { pspConnClose(&conn); return -1; }
 
     int blen = hlen - body_start;
     if (blen > cap) blen = cap;
     memcpy(body, hdr + body_start, blen);
 
     while (clen < 0 || blen < clen) {
-        if (g_stop_url && !g_url_pending) { free(body); close(s); return -1; }
+        if (g_stop_url && !g_url_pending) { free(body); pspConnClose(&conn); return -1; }
         if (blen == cap) {
             if (cap >= MAX_AUDIO_BYTES) break;
             cap *= 2;
             if (cap > MAX_AUDIO_BYTES) cap = MAX_AUDIO_BYTES;
             unsigned char *nb = realloc(body, cap);
-            if (!nb) { free(body); close(s); return -1; }
+            if (!nb) { free(body); pspConnClose(&conn); return -1; }
             body = nb;
         }
-        int n = recvWait(s, body + blen, cap - blen);
+        int n = pspConnRecvWait(&conn, body + blen, cap - blen, 10000);
         if (n <= 0) break;
         blen += n;
     }
-    close(s);
+    pspConnClose(&conn);
 
     *out_buf = body;
     *out_len = blen;

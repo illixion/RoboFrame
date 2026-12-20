@@ -9,11 +9,13 @@
 
 typedef void (*NetDbgCmdHandler)(const char *cmd, char *reply, int reply_len);
 
-void netdbgInit(int port, NetDbgCmdHandler handler);
+void netdbgInit(int port, const char *psk_hex, int allow_insecure,
+                NetDbgCmdHandler handler);
 void netdbgLog(const char *fmt, ...);
 void netdbgStart(const volatile int *running_flag,
                  const volatile int *net_ready_flag);
 void netdbgRequestRelaunch(void);
 int  netdbgShouldRelaunch(void);
+int  netdbgIsEncrypted(void);
 
 #endif

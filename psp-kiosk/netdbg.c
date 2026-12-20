@@ -1,4 +1,6 @@
 #include "netdbg.h"
+#include "netdbg_sec.h"
+#include "crypto_core.h"
 
 #include <pspkernel.h>
 #include <psprtc.h>
@@ -16,33 +18,31 @@
 
 /* Ring buffer of recent log lines, replayed to each connecting client. */
 #define LOG_BUF_SIZE 16384
+#define NETDBG_IDLE_TIMEOUT_S 300
 
 static char g_log[LOG_BUF_SIZE];
 static int  g_log_head = 0;   /* next write offset */
 static int  g_log_full = 0;   /* buffer has wrapped */
 
 static int g_port = 0;
+static unsigned char g_psk[NETDBG_PSK_LEN];
+static int g_has_psk = 0;
+static int g_allow_insecure = 0;
 static NetDbgCmdHandler g_handler = NULL;
 static const volatile int *g_running = NULL;
 static const volatile int *g_net_ready = NULL;
 static volatile int g_relaunch = 0;
-static volatile int g_client_fd = -1;
 
-static void sendAllNonblock(int fd, const char *data, int len) {
-    if (fd < 0 || len <= 0) return;
-    int off = 0;
-    while (off < len) {
-        fd_set wf;
-        FD_ZERO(&wf);
-        FD_SET(fd, &wf);
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 200 * 1000 };
-        int r = select(fd + 1, NULL, &wf, NULL, &tv);
-        if (r <= 0) return;
-        int n = send(fd, data + off, len - off, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return;
-        off += n;
-    }
+static NetDbgSession g_sess;
+static volatile int g_sess_active = 0;
+static SceUID g_send_sema = -1;
+
+static int sessSend(const void *data, int len) {
+    if (!g_sess_active || len <= 0) return -1;
+    if (g_send_sema >= 0) sceKernelWaitSema(g_send_sema, 1, NULL);
+    int rc = g_sess_active ? netdbgSecSend(&g_sess, data, len, 2000) : -1;
+    if (g_send_sema >= 0) sceKernelSignalSema(g_send_sema, 1);
+    return rc;
 }
 
 static void ringAppend(const char *s, int len) {
@@ -55,18 +55,34 @@ static void ringAppend(const char *s, int len) {
     }
 }
 
-static void replayLog(int fd) {
+static void replayLog(void) {
     if (g_log_full) {
-        sendAllNonblock(fd, g_log + g_log_head, LOG_BUF_SIZE - g_log_head);
+        sessSend(g_log + g_log_head, LOG_BUF_SIZE - g_log_head);
     }
     if (g_log_head > 0) {
-        sendAllNonblock(fd, g_log, g_log_head);
+        sessSend(g_log, g_log_head);
     }
 }
 
-void netdbgInit(int port, NetDbgCmdHandler handler) {
+void netdbgInit(int port, const char *psk_hex, int allow_insecure,
+                NetDbgCmdHandler handler) {
     g_port = port;
     g_handler = handler;
+    g_allow_insecure = allow_insecure ? 1 : 0;
+    g_has_psk = 0;
+    memset(g_psk, 0, sizeof(g_psk));
+    if (psk_hex && psk_hex[0]) {
+        if (pspHexDecode(psk_hex, g_psk, sizeof(g_psk)) == 0) {
+            g_has_psk = 1;
+        }
+    }
+    if (g_send_sema < 0) {
+        g_send_sema = sceKernelCreateSema("netdbg_tx", 0, 1, 1, NULL);
+    }
+}
+
+int netdbgIsEncrypted(void) {
+    return g_has_psk;
 }
 
 void netdbgLog(const char *fmt, ...) {
@@ -87,8 +103,8 @@ void netdbgLog(const char *fmt, ...) {
     line[total] = 0;
 
     ringAppend(line, total);
-    if (g_client_fd >= 0) {
-        sendAllNonblock(g_client_fd, line, total);
+    if (g_sess_active) {
+        sessSend(line, total);
     }
 }
 
@@ -107,32 +123,15 @@ static int allowedUploadName(const char *name) {
            !strcmp(name, "alarms.cfg");
 }
 
-static int recvExact(int fd, unsigned char *buf, int len, int timeout_s) {
-    int got = 0;
-    while (got < len) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(fd, &rf);
-        struct timeval tv = { .tv_sec = timeout_s, .tv_usec = 0 };
-        int r = select(fd + 1, &rf, NULL, NULL, &tv);
-        if (r <= 0) return -1;
-        int n = recv(fd, buf + got, len - got, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return -1;
-        got += n;
-    }
-    return got;
-}
-
 /* Receive `put <filename> <size>` followed immediately by <size> raw bytes.
  * Writes to <filename>.tmp, verifies exact length, then renames into place. */
-static void handleUpload(int fd, const char *args) {
+static void handleUpload(const char *args) {
     char name[64] = "";
     long size = 0;
     if (sscanf(args, "%63s %ld", name, &size) != 2 || size <= 0 ||
         size > 8 * 1024 * 1024 || !allowedUploadName(name)) {
         const char *err = "ERR usage: put <EBOOT.PBP|kdisp.prx|config.txt|alarms.cfg> <bytes>\n";
-        sendAllNonblock(fd, err, (int)strlen(err));
+        sessSend(err, (int)strlen(err));
         return;
     }
     char tmp[80];
@@ -140,22 +139,22 @@ static void handleUpload(int fd, const char *args) {
     FILE *f = fopen(tmp, "wb");
     if (!f) {
         const char *err = "ERR fopen failed\n";
-        sendAllNonblock(fd, err, (int)strlen(err));
+        sessSend(err, (int)strlen(err));
         return;
     }
 
     const char *ready = "READY\n";
-    sendAllNonblock(fd, ready, (int)strlen(ready));
+    sessSend(ready, (int)strlen(ready));
 
     unsigned char chunk[4096];
     long rem = size;
     while (rem > 0) {
         int want = rem > (long)sizeof(chunk) ? (int)sizeof(chunk) : (int)rem;
-        if (recvExact(fd, chunk, want, 30) != want) {
+        if (netdbgSecRecvExact(&g_sess, chunk, want, 30) != want) {
             fclose(f);
             remove(tmp);
             const char *err = "ERR upload truncated\n";
-            sendAllNonblock(fd, err, (int)strlen(err));
+            sessSend(err, (int)strlen(err));
             netdbgLog("netdbg: upload %s truncated (%ld left)", name, rem);
             return;
         }
@@ -163,7 +162,7 @@ static void handleUpload(int fd, const char *args) {
             fclose(f);
             remove(tmp);
             const char *err = "ERR write failed\n";
-            sendAllNonblock(fd, err, (int)strlen(err));
+            sessSend(err, (int)strlen(err));
             return;
         }
         rem -= want;
@@ -172,46 +171,70 @@ static void handleUpload(int fd, const char *args) {
     remove(name);
     if (rename(tmp, name) != 0) {
         const char *err = "ERR rename failed\n";
-        sendAllNonblock(fd, err, (int)strlen(err));
+        sessSend(err, (int)strlen(err));
         return;
     }
     char ok[128];
     int n = snprintf(ok, sizeof(ok), "OK uploaded %s (%ld bytes)\n", name, size);
-    sendAllNonblock(fd, ok, n);
+    sessSend(ok, n);
     netdbgLog("netdbg: uploaded %s (%ld bytes)", name, size);
 }
 
-static void handleClient(int fd) {
-    g_client_fd = fd;
-    const char *banner =
-        "=== RoboFramePSP netdbg ===\n"
-        "Type 'help' for commands.\n"
-        "--- recent log ---\n";
-    sendAllNonblock(fd, banner, (int)strlen(banner));
-    replayLog(fd);
+static void handleClient(int fd, const char *peer_ip) {
+    if (g_has_psk) {
+        if (netdbgSecAccept(&g_sess, fd, g_psk) != 0) {
+            netdbgLog("netdbg: auth/handshake failed from %s", peer_ip);
+            netdbgSecFree(&g_sess);
+            close(fd);
+            /* Rate-limit failed auth attempts on the 333 MHz CPU */
+            sceKernelDelayThread(1000 * 1000);
+            return;
+        }
+    } else if (g_allow_insecure) {
+        netdbgSecPlain(&g_sess, fd);
+    } else {
+        close(fd);
+        return;
+    }
+
+    if (g_send_sema >= 0) sceKernelWaitSema(g_send_sema, 1, NULL);
+    g_sess_active = 1;
+    if (g_send_sema >= 0) sceKernelSignalSema(g_send_sema, 1);
+
+    const char *banner = g_sess.encrypted
+        ? "=== RoboFramePSP netdbg (RFS1 X25519+ChaCha20-Poly1305) ===\n"
+          "Type 'help' for commands.\n"
+          "--- recent log ---\n"
+        : "=== RoboFramePSP netdbg (INSECURE plaintext) ===\n"
+          "Type 'help' for commands.\n"
+          "--- recent log ---\n";
+    sessSend(banner, (int)strlen(banner));
+    replayLog();
     const char *sep = "--- live ---\n";
-    sendAllNonblock(fd, sep, (int)strlen(sep));
+    sessSend(sep, (int)strlen(sep));
 
     char line[256];
     int llen = 0;
+    u64 last_act = 0, now = 0, freq = sceRtcGetTickResolution();
+    sceRtcGetCurrentTick(&last_act);
 
     while (!g_running || *g_running) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(fd, &rf);
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 250 * 1000 };
-        int r = select(fd + 1, &rf, NULL, NULL, &tv);
-        if (r == 0) continue;
-        if (r < 0) break;
-
-        char ch;
-        int n = recv(fd, &ch, 1, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) break;
+        unsigned char ch;
+        int n = netdbgSecRecv(&g_sess, &ch, 1, 250);
+        if (n == 0) {
+            sceRtcGetCurrentTick(&now);
+            if ((now - last_act) / freq > NETDBG_IDLE_TIMEOUT_S) {
+                netdbgLog("netdbg: idle timeout for %s", peer_ip);
+                break;
+            }
+            continue;
+        }
+        if (n < 0) break;
+        sceRtcGetCurrentTick(&last_act);
 
         if (ch == '\r') continue;
         if (ch != '\n') {
-            if (llen < (int)sizeof(line) - 1) line[llen++] = ch;
+            if (llen < (int)sizeof(line) - 1) line[llen++] = (char)ch;
             continue;
         }
         line[llen] = 0;
@@ -220,13 +243,13 @@ static void handleClient(int fd) {
 
         if (!strcmp(line, "quit") || !strcmp(line, "exit")) {
             const char *bye = "bye\n";
-            sendAllNonblock(fd, bye, (int)strlen(bye));
+            sessSend(bye, (int)strlen(bye));
             break;
         } else if (!strncmp(line, "put ", 4)) {
-            handleUpload(fd, line + 4);
+            handleUpload(line + 4);
         } else if (!strcmp(line, "relaunch") || !strcmp(line, "reboot")) {
             const char *msg = "OK relaunching\n";
-            sendAllNonblock(fd, msg, (int)strlen(msg));
+            sessSend(msg, (int)strlen(msg));
             netdbgLog("netdbg: relaunch requested");
             g_relaunch = 1;
             break;
@@ -234,11 +257,14 @@ static void handleClient(int fd) {
             char reply[1024];
             reply[0] = 0;
             g_handler(line, reply, sizeof(reply));
-            if (reply[0]) sendAllNonblock(fd, reply, (int)strlen(reply));
+            if (reply[0]) sessSend(reply, (int)strlen(reply));
         }
     }
 
-    g_client_fd = -1;
+    if (g_send_sema >= 0) sceKernelWaitSema(g_send_sema, 1, NULL);
+    g_sess_active = 0;
+    netdbgSecFree(&g_sess);
+    if (g_send_sema >= 0) sceKernelSignalSema(g_send_sema, 1);
     close(fd);
 }
 
@@ -247,6 +273,11 @@ static int netdbgThread(SceSize args, void *argp) {
         sceKernelDelayThread(200 * 1000);
     }
     if (g_running && !*g_running) return 0;
+
+    if (!g_has_psk && !g_allow_insecure) {
+        netdbgLog("netdbg: disabled (set 64-hex netdbg_key in config.txt)");
+        return 0;
+    }
 
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     if (ls < 0) {
@@ -270,7 +301,8 @@ static int netdbgThread(SceSize args, void *argp) {
         return 0;
     }
 
-    netdbgLog("netdbg: listening on tcp/%d", g_port);
+    netdbgLog("netdbg: listening on tcp/%d (%s)", g_port,
+              g_has_psk ? "RFS1 encrypted" : "INSECURE plaintext");
 
     while (!g_running || *g_running) {
         fd_set rf;
@@ -284,7 +316,9 @@ static int netdbgThread(SceSize args, void *argp) {
         socklen_t clilen = sizeof(cli);
         int cfd = accept(ls, (struct sockaddr *)&cli, &clilen);
         if (cfd < 0) continue;
-        handleClient(cfd);
+        char ipbuf[32];
+        snprintf(ipbuf, sizeof(ipbuf), "%s", inet_ntoa(cli.sin_addr));
+        handleClient(cfd, ipbuf);
     }
 
     close(ls);
@@ -296,7 +330,8 @@ void netdbgStart(const volatile int *running_flag,
     if (g_port <= 0) return;
     g_running = running_flag;
     g_net_ready = net_ready_flag;
+    /* Larger stack (32 KB) for X25519 scalar multiply + ChaCha20-Poly1305 */
     SceUID th = sceKernelCreateThread("netdbg", netdbgThread, 0x28,
-                                      0x6000, PSP_THREAD_ATTR_USER, 0);
+                                      0x8000, PSP_THREAD_ATTR_USER, 0);
     if (th >= 0) sceKernelStartThread(th, 0, 0);
 }

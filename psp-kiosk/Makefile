@@ -1,5 +1,6 @@
 TARGET = pspkiosk
-OBJS = main.o ws.o config.o netdbg.o weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
+OBJS = main.o ws.o config.o netdbg.o netdbg_sec.o crypto_core.o tls_client.o \
+       weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall
@@ -11,6 +12,7 @@ LDFLAGS =
 # build.mak appends -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpspnet
 # -lpspnet_apctl after this list; repeating them here breaks stub ordering.
 LIBS = -lintrafont -lturbojpeg -lgif -lmpg123 -lcjson \
+       -lmbedtls -lmbedx509 -lmbedcrypto \
        -lpspgu -lpspgum -lpsprtc -lpsppower -lpspaudio \
        -lpspusb -lpspusbcam -lpsputility -lm
 

@@ -32,6 +32,8 @@
 #include <cjson/cJSON.h>
 
 #include "config.h"
+#include "crypto_core.h"
+#include "tls_client.h"
 #include "ws.h"
 #include "netdbg.h"
 #include "weather.h"
@@ -330,17 +332,6 @@ static int wifiConnect(void) {
     return -1;
 }
 
-static int resolveHost(const char *host, struct in_addr *out) {
-    if (inet_aton(host, out)) return 0;
-    int rid = -1;
-    char rbuf[1024];
-    int rc = sceNetResolverCreate(&rid, rbuf, sizeof(rbuf));
-    if (rc < 0) return rc;
-    rc = sceNetResolverStartNtoA(rid, host, out, 5 * 1000 * 1000, 3);
-    sceNetResolverDelete(rid);
-    return rc;
-}
-
 static char *findHeader(char *haystack, const char *needle) {
     size_t nlen = strlen(needle);
     for (char *p = haystack; *p; p++)
@@ -348,88 +339,39 @@ static char *findHeader(char *haystack, const char *needle) {
     return NULL;
 }
 
-static int recvWait(int s, void *buf, int len) {
-    for (;;) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(s, &rf);
-        struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
-        int r = select(s + 1, &rf, NULL, NULL, &tv);
-        if (r <= 0) return -1;
-        int n = recv(s, buf, len, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        return n;
-    }
-}
-
-static int sendAll(int s, const void *buf, int len) {
-    const char *p = buf;
-    int left = len;
-    while (left > 0) {
-        fd_set wf;
-        FD_ZERO(&wf);
-        FD_SET(s, &wf);
-        struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
-        if (select(s + 1, NULL, &wf, NULL, &tv) <= 0) return -1;
-        int n = send(s, p, left, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return -1;
-        p += n;
-        left -= n;
-    }
-    return len;
-}
-
-static int httpGetHost(const char *host, int port, const char *path,
+static int httpGetHost(const char *host, int port, int use_tls, const char *path,
                        unsigned char **body_out, int *len_out,
                        int *http_status, char *ctype, int ctype_len) {
     *body_out = NULL; *len_out = 0; *http_status = 0;
     if (ctype_len > 0) ctype[0] = 0;
 
-    struct in_addr addr;
-    if (resolveHost(host, &addr) < 0) { setStatus("dns lookup failed", 1); return -1; }
-
-    int s = socket(AF_INET, SOCK_STREAM, 0);
-    if (s < 0) { setStatus("socket() failed", 1); return -1; }
-
-    unsigned int timeout_us = 15 * 1000 * 1000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout_us, sizeof(timeout_us));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &timeout_us, sizeof(timeout_us));
-
-    struct sockaddr_in sin;
-    memset(&sin, 0, sizeof(sin));
-    sin.sin_family = AF_INET;
-    sin.sin_port = htons(port);
-    sin.sin_addr = addr;
-    if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
-        if (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK) {
-            fd_set wf;
-            FD_ZERO(&wf);
-            FD_SET(s, &wf);
-            struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
-            if (select(s + 1, NULL, &wf, NULL, &tv) <= 0) {
-                close(s);
-                setStatus("connect timeout", 1);
-                return -1;
-            }
-        } else {
-            close(s);
-            setStatus("connect failed", 1);
-            return -1;
-        }
+    PspConn conn;
+    char err[96] = "";
+    if (pspConnOpen(&conn, host, port, use_tls, 15, err, sizeof(err)) < 0) {
+        setStatus(err[0] ? err : "connect failed", 1);
+        return -1;
     }
 
-    char req[1024];
+    char tok_hdr[192] = "";
+    if (cfg.token[0] && !strcmp(host, cfg.host) && port == cfg.port) {
+        snprintf(tok_hdr, sizeof(tok_hdr), "X-RoboFrame-Token: %s\r\n", cfg.token);
+    }
+
+    char req[1216];
     int rl = snprintf(req, sizeof(req),
                       "GET %s HTTP/1.1\r\nHost: %s:%d\r\n"
-                      "User-Agent: RoboFramePSP/2.0\r\nConnection: close\r\n\r\n",
-                      path, host, port);
-    if (sendAll(s, req, rl) != rl) { close(s); setStatus("send failed", 1); return -1; }
+                      "User-Agent: RoboFramePSP/2.0\r\n%sConnection: close\r\n\r\n",
+                      path, host, port, tok_hdr);
+    if (pspConnSendAll(&conn, req, rl, 15) != rl) {
+        pspConnClose(&conn);
+        setStatus("send failed", 1);
+        return -1;
+    }
 
     char hdr[8192];
     int hlen = 0, body_start = -1;
     while (hlen < (int)sizeof(hdr) - 1) {
-        int n = recvWait(s, hdr + hlen, sizeof(hdr) - 1 - hlen);
+        int n = pspConnRecvWait(&conn, hdr + hlen, sizeof(hdr) - 1 - hlen, 15000);
         if (n <= 0) break;
         hlen += n;
         hdr[hlen] = 0;
@@ -439,7 +381,7 @@ static int httpGetHost(const char *host, int port, const char *path,
     if (body_start < 0) {
         char msg[64];
         snprintf(msg, sizeof(msg), "bad http response (errno %d)", errno);
-        close(s);
+        pspConnClose(&conn);
         setStatus(msg, 1);
         return -1;
     }
@@ -458,9 +400,9 @@ static int httpGetHost(const char *host, int port, const char *path,
     }
 
     int cap = content_length > 0 ? content_length : 256 * 1024;
-    if (cap > 6 * 1024 * 1024) { close(s); setStatus("response too large", 1); return -1; }
+    if (cap > 6 * 1024 * 1024) { pspConnClose(&conn); setStatus("response too large", 1); return -1; }
     unsigned char *body = malloc(cap);
-    if (!body) { close(s); setStatus("out of memory", 1); return -1; }
+    if (!body) { pspConnClose(&conn); setStatus("out of memory", 1); return -1; }
 
     int blen = hlen - body_start;
     if (blen > cap) blen = cap;
@@ -471,14 +413,14 @@ static int httpGetHost(const char *host, int port, const char *path,
             if (cap >= 6 * 1024 * 1024) break;
             cap *= 2;
             unsigned char *nb = realloc(body, cap);
-            if (!nb) { free(body); close(s); setStatus("out of memory", 1); return -1; }
+            if (!nb) { free(body); pspConnClose(&conn); setStatus("out of memory", 1); return -1; }
             body = nb;
         }
-        int n = recvWait(s, body + blen, cap - blen);
+        int n = pspConnRecvWait(&conn, body + blen, cap - blen, 15000);
         if (n <= 0) break;
         blen += n;
     }
-    close(s);
+    pspConnClose(&conn);
 
     if (content_length > 0 && blen < content_length) {
         free(body);
@@ -492,7 +434,7 @@ static int httpGetHost(const char *host, int port, const char *path,
 
 static int httpGet(const char *path, unsigned char **body_out, int *len_out,
                    int *http_status, char *ctype, int ctype_len) {
-    return httpGetHost(cfg.host, cfg.port, path, body_out, len_out,
+    return httpGetHost(cfg.host, cfg.port, cfg.tls, path, body_out, len_out,
                        http_status, ctype, ctype_len);
 }
 
@@ -507,8 +449,8 @@ static long pickPostId(void) {
         snprintf(list_q, sizeof(list_q), "&list=%d", g_active_list);
     char path[768];
     snprintf(path, sizeof(path),
-             "/random?json=1&token=%s&width=%d&height=%d%s%s",
-             cfg.token, SCR_W, SCR_H, list_q, cfg.extra_query);
+             "/random?json=1&width=%d&height=%d%s%s",
+             SCR_W, SCR_H, list_q, cfg.extra_query);
     unsigned char *body; int blen, status;
     if (httpGet(path, &body, &blen, &status, NULL, 0) < 0) return -1;
     if (status != 200) {
@@ -690,9 +632,9 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
 
     char path[768];
     snprintf(path, sizeof(path),
-             "/get?id=%ld&token=%s&width=%d&height=%d&lowmem=%d&gif=1&deviceId=%s"
+             "/get?id=%ld&width=%d&height=%d&lowmem=%d&gif=1&deviceId=%s"
              "&vcodec=mjpeg&fps=%d&vmaxsec=%d%s",
-             id, cfg.token, SCR_W, SCR_H, cfg.lowmem, cfg.device_id,
+             id, SCR_W, SCR_H, cfg.lowmem, cfg.device_id,
              VIDEO_FPS, VIDEO_MAX_SEC, replay ? "&record=0" : "");
     unsigned char *body; int blen, status;
     char ctype[64];
@@ -751,13 +693,17 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
 }
 
 static void fetchAlertImage(const char *url) {
-    if (!url || !url[0] || strncmp(url, "http://", 7) != 0) return;
-    const char *p = url + 7;
+    if (!url || !url[0]) return;
+    int use_tls = 0, def_port = 80;
+    const char *p = NULL;
+    if (!strncmp(url, "https://", 8)) { p = url + 8; use_tls = 1; def_port = 443; }
+    else if (!strncmp(url, "http://", 7)) { p = url + 7; use_tls = 0; def_port = 80; }
+    else return;
     const char *slash = strchr(p, '/');
     const char *host_end = slash ? slash : p + strlen(p);
     const char *colon = memchr(p, ':', (size_t)(host_end - p));
     char host[128] = "", path[256] = "/";
-    int port = 80;
+    int port = def_port;
     if (colon) {
         int hl = (int)(colon - p);
         if (hl >= (int)sizeof(host)) hl = sizeof(host) - 1;
@@ -772,7 +718,7 @@ static void fetchAlertImage(const char *url) {
 
     unsigned char *body; int blen, status;
     char ctype[64];
-    if (httpGetHost(host, port, path, &body, &blen, &status, ctype, sizeof(ctype)) < 0) return;
+    if (httpGetHost(host, port, use_tls, path, &body, &blen, &status, ctype, sizeof(ctype)) < 0) return;
     if (status != 200 || strncasecmp(ctype, "image/jpeg", 10) != 0) {
         free(body);
         return;
@@ -836,7 +782,7 @@ static void parseTagLists(const char *json_str) {
 static void fetchTagLists(void) {
     unsigned char *body; int blen, status;
     char path[256];
-    snprintf(path, sizeof(path), "/rpc/tags.json?token=%s", cfg.token);
+    snprintf(path, sizeof(path), "/rpc/tags.json");
     if (httpGet(path, &body, &blen, &status, NULL, 0) < 0) return;
     if (status == 200) {
         char *s = malloc(blen + 1);
@@ -859,8 +805,8 @@ static void runAction(void) {
     if (id <= 0) return;
 
     char path[256];
-    snprintf(path, sizeof(path), "/%s?id=%ld&token=%s",
-             act == ACT_SAVE ? "save" : "block", id, cfg.token);
+    snprintf(path, sizeof(path), "/%s?id=%ld",
+             act == ACT_SAVE ? "save" : "block", id);
     unsigned char *body; int blen, status;
     if (httpGet(path, &body, &blen, &status, NULL, 0) < 0) {
         setToast(act == ACT_SAVE ? "save failed" : "block failed", 1, 3000);
@@ -1187,10 +1133,8 @@ static int wsThread(SceSize args, void *argp) {
     while (g_running && !g_ws_denied) {
         while (g_running && !g_net_ready) sceKernelDelayThread(200 * 1000);
         if (!g_running || g_ws_denied) break;
-        char path[512];
-        snprintf(path, sizeof(path), "/rpc/ws?token=%s", cfg.token);
-        int s = wsConnect(cfg.host, cfg.port, path);
-        if (s < 0) {
+        WsConn ws;
+        if (wsConnect(&ws, cfg.host, cfg.port, cfg.tls, "/rpc/ws", cfg.token) < 0) {
             sceKernelDelayThread(backoff_s * 1000 * 1000);
             if (backoff_s < 30) backoff_s *= 2;
             continue;
@@ -1206,7 +1150,7 @@ static int wsThread(SceSize args, void *argp) {
                  cfg.device_id, cfg.dwell_sec * 1000,
                  cfg.ratio_mode == 0 ? 1.765 : 0.0,
                  SCR_W, SCR_H, cfg.lowmem ? "true" : "false");
-        if (wsSendText(s, cfgmsg) < 0) { wsClose(s); continue; }
+        if (wsSendText(&ws, cfgmsg) < 0) { wsClose(&ws); continue; }
         g_ws_up = 1;
         setToast("sync: connected", 0, 2000);
         if (cfg.display_sync) enqueueDisplaySync(1);
@@ -1244,11 +1188,11 @@ static int wsThread(SceSize args, void *argp) {
 
         while (g_running) {
             while (g_outq_r != g_outq_w) {
-                if (wsSendText(s, g_outq[g_outq_r]) < 0) goto drop;
+                if (wsSendText(&ws, g_outq[g_outq_r]) < 0) goto drop;
                 g_outq_r = (g_outq_r + 1) % OUTQ_N;
             }
             int code = 0;
-            int n = wsPoll(s, rxbuf, sizeof(rxbuf), 200, &code);
+            int n = wsPoll(&ws, rxbuf, sizeof(rxbuf), 200, &code);
             if (n < 0) {
                 if (code == 1008) g_ws_denied = 1;
                 break;
@@ -1264,7 +1208,7 @@ static int wsThread(SceSize args, void *argp) {
 drop:
         g_ws_up = 0;
         g_we_are_driver = 0;
-        wsClose(s);
+        wsClose(&ws);
         if (g_ws_denied) {
             setStatus("ws: token rejected (1008)", 1);
         } else if (g_running) {
@@ -1421,11 +1365,12 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         unsigned long wup = (g_net_ready && g_wifi_up_tick && snow >= g_wifi_up_tick)
             ? (unsigned long)((snow - g_wifi_up_tick) / sfreq) : 0;
         snprintf(reply, rlen,
-                 "ip=%s rssi=%d%% ch=%d up=%lus ws=%d display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
+                 "ip=%s rssi=%d%% ch=%d up=%lus ws=%d tls=%d sec=%s display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
                  "cam=%s active=%d motion=%d (%d%%) frames=%lu\n"
                  "front_id=%ld ui=%d alert=%d alarm_ringing=%d audio=%d\n",
                  g_local_ip, g_wifi_strength, g_wifi_channel, wup,
-                 g_ws_up, g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
+                 g_ws_up, cfg.tls, netdbgIsEncrypted() ? "rfs1" : "plain",
+                 g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
                  g_cam_status.state, g_cam_status.active, g_cam_status.motion_detected,
                  g_cam_status.last_motion_pct, g_cam_status.frames,
                  g_slot[g_front].id, g_ui_mode, g_alert_active,
@@ -1696,10 +1641,13 @@ static void drawSlot(const Slot *s, int alpha, float kb_progress) {
 int main(void) {
     setupCallbacks();
     configLoad();
+    pspCryptoInit();
     alarmLoad();
-    netdbgInit(cfg.debug_port, handleDebugCmd);
-    netdbgLog("RoboFramePSP v2.0 starting (device=%s debug=%d cam=%d)",
-              cfg.device_id, cfg.debug_port, cfg.cam_enabled);
+    netdbgInit(cfg.debug_port, cfg.netdbg_key, cfg.netdbg_insecure, handleDebugCmd);
+    netdbgLog("RoboFramePSP v2.0 starting (device=%s debug=%d sec=%s tls=%d cam=%d)",
+              cfg.device_id, cfg.debug_port,
+              netdbgIsEncrypted() ? "rfs1" : (cfg.netdbg_insecure ? "insecure" : "off"),
+              cfg.tls, cfg.cam_enabled);
     scePowerSetClockFrequency(222, 222, 111);
 
     for (int i = 0; i < 2; i++) {

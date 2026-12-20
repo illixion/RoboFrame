@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upload a file to a running RoboFramePSP kiosk over its netdbg TCP port.
+"""Upload a file to a running RoboFramePSP kiosk over its netdbg port (RFS1 encrypted).
 
 Usage:
     ./scripts/upload.py <psp-ip> EBOOT.PBP [--port 9999] [--relaunch]
@@ -9,12 +9,16 @@ import os
 import socket
 import sys
 
+from netdbg_crypto import NetDbgClient, load_psk
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("host", help="PSP IP address")
     ap.add_argument("file", help="Path to EBOOT.PBP, kdisp.prx, config.txt, or alarms.cfg")
     ap.add_argument("--port", type=int, default=9999)
+    ap.add_argument("--key", help="64-hex netdbg_key (overrides NETDBG_KEY / ~/.config/roboframe/netdbg.key)")
+    ap.add_argument("--insecure", action="store_true", help="Allow plaintext connection (opt-in)")
     ap.add_argument("--relaunch", action="store_true", help="Relaunch EBOOT after upload")
     args = ap.parse_args()
 
@@ -22,7 +26,10 @@ def main():
     with open(args.file, "rb") as f:
         data = f.read()
 
-    with socket.create_connection((args.host, args.port), timeout=10) as s:
+    psk = None if args.insecure else load_psk(args.key)
+    raw = socket.create_connection((args.host, args.port), timeout=10)
+    raw.settimeout(30)
+    with NetDbgClient(raw, psk=psk, insecure=args.insecure) as s:
         s.settimeout(30)
         # Drain banner until live marker.
         buf = b""
@@ -32,7 +39,7 @@ def main():
                 break
             buf += chunk
 
-        s.sendall(f"put {name} {len(data)}\n".encode())
+        s.send_all(f"put {name} {len(data)}\n".encode())
         buf = b""
         while True:
             chunk = s.recv(256)
@@ -48,7 +55,7 @@ def main():
                 print(f"Server rejected upload: {err}", file=sys.stderr)
                 return 1
 
-        s.sendall(data)
+        s.send_all(data)
         buf = b""
         while True:
             chunk = s.recv(256)
@@ -62,7 +69,7 @@ def main():
                 break
 
         if args.relaunch:
-            s.sendall(b"relaunch\n")
+            s.send_all(b"relaunch\n")
             resp = s.recv(256)
             print(resp.decode(errors="replace").strip())
     return 0

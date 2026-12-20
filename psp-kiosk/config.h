@@ -25,6 +25,15 @@ typedef struct {
     int  display_sync;      /* 1 = claim displaySync on connect */
     int  ratio_mode;        /* 0 = match 16:9 (1.765), 1 = any aspect */
     int  ken_burns;         /* 1 = slow zoom/pan on still images */
+    /* Security settings */
+    char netdbg_key[68];    /* 64 hex chars = 256-bit PSK for RFS1 netdbg */
+    int  netdbg_insecure;   /* 1 = explicit opt-in plaintext netdbg fallback */
+    int  tls;               /* 1 = use TLS 1.2 (HTTPS/WSS) for server */
+    char tls_ca[128];       /* path to PEM CA bundle (e.g. ca.pem) */
+    char tls_pin[68];       /* 64 hex chars = SHA-256 leaf cert fingerprint */
+    char tls_psk[68];       /* 64 hex chars = ECDHE-PSK key */
+    char tls_psk_id[64];    /* optional PSK identity (defaults to device_id) */
+    int  tls_insecure;      /* 1 = explicit opt-in skip cert verification */
 } KioskConfig;
 
 extern KioskConfig cfg;

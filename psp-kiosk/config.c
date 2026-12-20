@@ -28,6 +28,14 @@ KioskConfig cfg = {
     .display_sync = 0,
     .ratio_mode = 0,
     .ken_burns = 1,
+    .netdbg_key = "",
+    .netdbg_insecure = 0,
+    .tls = 0,
+    .tls_ca = "",
+    .tls_pin = "",
+    .tls_psk = "",
+    .tls_psk_id = "",
+    .tls_insecure = 0,
 };
 
 void configLoad(void) {
@@ -65,6 +73,14 @@ void configLoad(void) {
         else if (!strcmp(k, "display_sync"))     cfg.display_sync = atoi(v);
         else if (!strcmp(k, "ratio_mode"))       cfg.ratio_mode = atoi(v);
         else if (!strcmp(k, "ken_burns"))        cfg.ken_burns = atoi(v);
+        else if (!strcmp(k, "netdbg_key"))       snprintf(cfg.netdbg_key, sizeof(cfg.netdbg_key), "%s", v);
+        else if (!strcmp(k, "netdbg_insecure"))  cfg.netdbg_insecure = atoi(v);
+        else if (!strcmp(k, "tls"))              cfg.tls = atoi(v);
+        else if (!strcmp(k, "tls_ca"))           snprintf(cfg.tls_ca, sizeof(cfg.tls_ca), "%s", v);
+        else if (!strcmp(k, "tls_pin"))          snprintf(cfg.tls_pin, sizeof(cfg.tls_pin), "%s", v);
+        else if (!strcmp(k, "tls_psk"))          snprintf(cfg.tls_psk, sizeof(cfg.tls_psk), "%s", v);
+        else if (!strcmp(k, "tls_psk_id"))       snprintf(cfg.tls_psk_id, sizeof(cfg.tls_psk_id), "%s", v);
+        else if (!strcmp(k, "tls_insecure"))     cfg.tls_insecure = atoi(v);
     }
     fclose(f);
     if (cfg.dwell_sec < 3) cfg.dwell_sec = 3;
@@ -82,6 +98,9 @@ void configLoad(void) {
     cfg.display_sync = cfg.display_sync ? 1 : 0;
     cfg.ratio_mode = cfg.ratio_mode ? 1 : 0;
     cfg.ken_burns = cfg.ken_burns ? 1 : 0;
+    cfg.netdbg_insecure = cfg.netdbg_insecure ? 1 : 0;
+    cfg.tls = cfg.tls ? 1 : 0;
+    cfg.tls_insecure = cfg.tls_insecure ? 1 : 0;
 }
 
 int configSave(void) {
@@ -110,6 +129,14 @@ int configSave(void) {
     fprintf(f, "display_sync=%d\n", cfg.display_sync ? 1 : 0);
     fprintf(f, "ratio_mode=%d\n", cfg.ratio_mode ? 1 : 0);
     fprintf(f, "ken_burns=%d\n", cfg.ken_burns ? 1 : 0);
+    if (cfg.netdbg_key[0]) fprintf(f, "netdbg_key=%s\n", cfg.netdbg_key);
+    if (cfg.netdbg_insecure) fprintf(f, "netdbg_insecure=1\n");
+    fprintf(f, "tls=%d\n", cfg.tls ? 1 : 0);
+    if (cfg.tls_ca[0]) fprintf(f, "tls_ca=%s\n", cfg.tls_ca);
+    if (cfg.tls_pin[0]) fprintf(f, "tls_pin=%s\n", cfg.tls_pin);
+    if (cfg.tls_psk[0]) fprintf(f, "tls_psk=%s\n", cfg.tls_psk);
+    if (cfg.tls_psk_id[0]) fprintf(f, "tls_psk_id=%s\n", cfg.tls_psk_id);
+    if (cfg.tls_insecure) fprintf(f, "tls_insecure=1\n");
     if (fclose(f) != 0) return -1;
     remove("config.txt");
     return rename("config.txt.tmp", "config.txt");

@@ -1382,8 +1382,31 @@ async function saveRandomRanks() {
     incrementDisplayCountRef = incrementDisplayCount;
 
     // Wire the WebSocket broker (and HA bridge if configured) onto the same
-    // http.Server that serves the image API. One process, one port, no proxy.
-    const server = http.createServer(app);
+    // server that serves the image API. One process, one port, no proxy.
+    // If TLS_CERT + TLS_KEY (or config.server.tls.{cert,key}) are configured,
+    // start an HTTPS/WSS server enforcing TLS 1.2+ with ChaCha20-Poly1305
+    // prioritized for low-spec clients (e.g. PSP).
+    const tlsCfg = (config && config.server && config.server.tls) || {};
+    const tlsCertPath = process.env.TLS_CERT || tlsCfg.cert || '';
+    const tlsKeyPath = process.env.TLS_KEY || tlsCfg.key || '';
+    const tlsEnabled = Boolean(tlsCertPath && tlsKeyPath);
+    const server = tlsEnabled
+      ? require('https').createServer({
+          cert: fs.readFileSync(tlsCertPath),
+          key: fs.readFileSync(tlsKeyPath),
+          minVersion: 'TLSv1.2',
+          honorCipherOrder: true,
+          ciphers: [
+            'TLS_CHACHA20_POLY1305_SHA256',
+            'TLS_AES_128_GCM_SHA256',
+            'ECDHE-ECDSA-CHACHA20-POLY1305',
+            'ECDHE-RSA-CHACHA20-POLY1305',
+            'ECDHE-ECDSA-AES128-GCM-SHA256',
+            'ECDHE-RSA-AES128-GCM-SHA256',
+          ].join(':'),
+          ecdhCurve: 'X25519:prime256v1',
+        }, app)
+      : http.createServer(app);
     // Prefetcher needs to invoke computeVariant through the cache so that a
     // /get arriving mid-compute shares the same promise.
     const prefetchVariant = (parts) =>
@@ -1395,7 +1418,7 @@ async function saveRandomRanks() {
       expandBlockedTags: (tags) => expander.expandAll(tags),
     });
     server.listen(PORT, HOST, () => {
-      console.log(`Server running on http://${HOST}:${PORT}`);
+      console.log(`Server running on ${tlsEnabled ? 'https' : 'http'}://${HOST}:${PORT}`);
       // Scene producers (server.scenes, off by default): one supervised
       // Chromium per configured stream, publishing WHIP into mediamtx.
       // Started after listen so /scenes/producer.html is reachable.

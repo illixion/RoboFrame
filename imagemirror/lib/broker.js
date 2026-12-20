@@ -19,6 +19,7 @@
 // here talks to the image API directly — they share a process and an Express
 // app + http.Server.
 //
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const WebSocket = require('ws');
@@ -442,15 +443,24 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
         // Token-tiered auth on connect. `rpcToken` grants the `rpc` tier
         // (can call `rpcsend` to broadcast arbitrary actions). `accessToken`
         // grants the `access` tier (subscribe + kiosk-scoped actions only).
-        // Token comes from the `?token=` query parameter on the upgrade URL.
-        let connToken = '';
-        try {
-            const u = new URL(req.url, 'ws://placeholder');
-            connToken = u.searchParams.get('token') || '';
-        } catch (_) { /* leave empty */ }
+        // Prefer the `X-RoboFrame-Token` header so tokens never leak into URLs
+        // or access logs; fall back to `?token=` for backwards compatibility.
+        let connToken = (req.headers['x-roboframe-token'] || '').toString();
+        if (!connToken) {
+            try {
+                const u = new URL(req.url, 'ws://placeholder');
+                connToken = u.searchParams.get('token') || '';
+            } catch (_) { /* leave empty */ }
+        }
+        const safeEq = (a, b) => {
+            if (!a || !b) return false;
+            const ba = Buffer.from(a);
+            const bb = Buffer.from(b);
+            return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+        };
         let tier = null;
-        if (connToken === rpcToken) tier = 'rpc';
-        else if (connToken === accessToken) tier = 'access';
+        if (safeEq(connToken, rpcToken)) tier = 'rpc';
+        else if (safeEq(connToken, accessToken)) tier = 'access';
         if (!tier) {
             console.warn(`Rejecting WebSocket client ${clientId}: missing or invalid token`);
             try { ws.close(1008, 'invalid token'); } catch (_) { /* ignore */ }
