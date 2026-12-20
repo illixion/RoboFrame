@@ -77,47 +77,31 @@ static int camStartHardware(void *workarea) {
     if (rc < 0 && rc != (int)0x80243002) {
         return rc;
     }
+    int mic_rc = sceUsbStart(PSP_USBCAMMIC_DRIVERNAME, 0, 0);
+    netdbgLog("cam: start USBCAMMIC rc=0x%08X", mic_rc);
+
     int st0 = sceUsbGetState();
-    netdbgLog("cam: initial usb state=0x%08X", st0);
+    netdbgLog("cam: state=0x%08X drv(bus=%d acc=%d cam=%d)",
+              st0,
+              sceUsbGetDrvState(PSP_USBBUS_DRIVERNAME),
+              sceUsbGetDrvState(PSP_USBACC_DRIVERNAME),
+              sceUsbGetDrvState(PSP_USBCAM_DRIVERNAME));
 
     rc = sceUsbActivate(PSP_USBCAM_PID);
-    if (rc < 0 && rc != (int)0x80243002) {
-        netdbgLog("cam: sceUsbActivate failed 0x%08X", rc);
-        return rc;
-    }
-    netdbgLog("cam: sceUsbActivate rc=0x%08X", rc);
-
-    /* Wait up to 4 seconds for USB activated / connected, logging state transitions. */
-    int last_st = -1;
-    int connected = 0;
-    for (int i = 0; i < 40 && (!g_running || *g_running); i++) {
-        int state = sceUsbGetState();
-        if (state != last_st) {
-            netdbgLog("cam: usb state=0x%08X", state);
-            last_st = state;
-        }
-        if ((state & PSP_USB_CONNECTION_ESTABLISHED) ||
-            (state & PSP_USB_ACTIVATED)) {
-            if (state & PSP_USB_CONNECTION_ESTABLISHED) {
-                connected = 1;
-                break;
-            }
-            /* Some Go!Cam units stay at ACTIVATED until SetupVideo runs; give
-             * it ~1s to establish, then proceed anyway. */
-            if (i >= 10) {
-                connected = 1;
-                break;
-            }
-        }
-        sceKernelDelayThread(100 * 1000);
-    }
-    if (!connected) {
-        netdbgLog("cam: timeout waiting for Go!Cam (last state=0x%08X)", last_st);
-        sceUsbDeactivate(PSP_USBCAM_PID);
-        return -1;
+    netdbgLog("cam: sceUsbActivate(0x%X) rc=0x%08X state=0x%08X",
+              PSP_USBCAM_PID, rc, sceUsbGetState());
+    if (rc == (int)0x80243002) {
+        /* Try cycling deactivation once in case CFW left a stale state. */
+        int drc = sceUsbDeactivate(PSP_USBCAM_PID);
+        sceKernelDelayThread(150 * 1000);
+        rc = sceUsbActivate(PSP_USBCAM_PID);
+        netdbgLog("cam: deactivate=0x%08X reactivate=0x%08X state=0x%08X",
+                  drc, rc, sceUsbGetState());
     }
 
-    sceKernelDelayThread(200 * 1000);
+    sceKernelDelayThread(400 * 1000);
+    int lens = sceUsbCamGetLensDirection();
+    netdbgLog("cam: after delay state=0x%08X lens=%d", sceUsbGetState(), lens);
 
     PspUsbCamSetupVideoParam param;
     memset(&param, 0, sizeof(param));
@@ -134,14 +118,40 @@ static int camStartHardware(void *workarea) {
     param.evlevel = PSP_USBCAM_EVLEVEL_0_0;
 
     rc = sceUsbCamSetupVideo(&param, workarea, CAM_WORKAREA_SIZE);
+    netdbgLog("cam: SetupVideo rc=0x%08X", rc);
     if (rc < 0) {
-        netdbgLog("cam: sceUsbCamSetupVideo failed 0x%08X", rc);
-        sceUsbDeactivate(PSP_USBCAM_PID);
-        return rc;
+        PspUsbCamSetupVideoExParam ex;
+        memset(&ex, 0, sizeof(ex));
+        ex.size = sizeof(ex);
+        ex.unk = 9;
+        ex.resolution = PSP_USBCAM_RESOLUTION_EX_160_120;
+        ex.framerate = PSP_USBCAM_FRAMERATE_3_75_FPS;
+        ex.unk2 = 2;
+        ex.unk3 = 3;
+        ex.wb = PSP_USBCAM_WB_AUTO;
+        ex.saturation = 128;
+        ex.brightness = 128;
+        ex.contrast = 128;
+        ex.sharpness = 0;
+        ex.unk5 = 1;
+        ex.effectmode = PSP_USBCAM_EFFECTMODE_NORMAL;
+        ex.unk7 = 1;
+        ex.unk8 = 10;
+        ex.unk9 = 2;
+        ex.unk10 = 500;
+        ex.unk11 = 1000;
+        ex.framesize = CAM_FRAME_BUF_SIZE;
+        ex.evlevel = PSP_USBCAM_EVLEVEL_0_0;
+        rc = sceUsbCamSetupVideoEx(&ex, workarea, CAM_WORKAREA_SIZE);
+        netdbgLog("cam: SetupVideoEx rc=0x%08X", rc);
+        if (rc < 0) {
+            sceUsbDeactivate(PSP_USBCAM_PID);
+            return rc;
+        }
     }
     rc = sceUsbCamStartVideo();
+    netdbgLog("cam: StartVideo rc=0x%08X", rc);
     if (rc < 0) {
-        netdbgLog("cam: sceUsbCamStartVideo failed 0x%08X", rc);
         sceUsbDeactivate(PSP_USBCAM_PID);
         return rc;
     }
