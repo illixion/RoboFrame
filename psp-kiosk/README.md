@@ -36,7 +36,7 @@ until the next advance.
 | TRIANGLE | tag-list picker (UP/DOWN cycle incl. auto, X apply, O cancel) — feeds `/random?list=N` |
 | SQUARE | claim/release displaySync (drive every frame in the house) |
 | START | pause/resume the dwell timer (standalone mode) — or **Dismiss** when an alarm is ringing |
-| SELECT | toggle the clock + weather HUD overlay |
+| SELECT | quick button guide overlay (`X` inside toggles clock + weather HUD) |
 | HOME | exit |
 
 ## Network Debug Console (`netdbg`)

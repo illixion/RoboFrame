@@ -449,3 +449,56 @@ void uiDrawTagListOverlay(intraFont *font, int count, int sel,
     intraFontPrint(font, SCR_W / 2, 156,
                    "UP/DOWN change   X apply   O cancel");
 }
+
+void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on) {
+    if (!font) return;
+    uiDrawRect(16, 12, SCR_W - 16, SCR_H - 12, COL_PANEL);
+    uiDrawBorder(16, 12, SCR_W - 16, SCR_H - 12, 2, 0xFF405070u);
+
+    intraFontActivate(font);
+    intraFontSetStyle(font, 0.88f, COL_WHITE, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+    intraFontPrint(font, 30.0f, 35.0f, "Button Guide");
+
+    char hud[48];
+    snprintf(hud, sizeof(hud), "HUD: %s", (clock_on || weather_on) ? "ON" : "OFF");
+    intraFontSetStyle(font, 0.65f, COL_YELLOW, 0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
+    intraFontPrint(font, SCR_W - 30, 34.0f, hud);
+
+    static const char *LEFT[][2] = {
+        { "L",        "Alarms (add/edit/on/off)" },
+        { "R",        "Weather Forecast" },
+        { "D-RIGHT",  "Next image" },
+        { "D-LEFT",   "Previous image" },
+        { "TRIANGLE", "Tag-list picker" },
+        { "SQUARE",   "Toggle DisplaySync" },
+    };
+    static const char *RIGHT[][2] = {
+        { "X",        "Save / Snooze alarm" },
+        { "O (x2)",   "Block / Dismiss alarm" },
+        { "START",    "Pause / Dismiss alarm" },
+        { "SELECT",   "This button guide" },
+        { "HOME",     "Exit to XMB" },
+    };
+
+    int y = 60;
+    for (int i = 0; i < 6; i++) {
+        intraFontSetStyle(font, 0.64f, COL_CYAN, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+        intraFontPrint(font, 30.0f, (float)y, LEFT[i][0]);
+        intraFontSetStyle(font, 0.64f, COL_DIM, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+        intraFontPrint(font, 98.0f, (float)y, LEFT[i][1]);
+        y += 26;
+    }
+
+    y = 60;
+    for (int i = 0; i < 5; i++) {
+        intraFontSetStyle(font, 0.64f, COL_CYAN, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+        intraFontPrint(font, 260.0f, (float)y, RIGHT[i][0]);
+        intraFontSetStyle(font, 0.64f, COL_DIM, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+        intraFontPrint(font, 318.0f, (float)y, RIGHT[i][1]);
+        y += 26;
+    }
+
+    intraFontSetStyle(font, 0.58f, COL_GRAY, 0xFF000000, 0.0f, INTRAFONT_ALIGN_CENTER);
+    intraFontPrint(font, SCR_W / 2, SCR_H - 22,
+                   "X: toggle clock/weather HUD    L: Alarms    R: Weather    SELECT/O: close");
+}

@@ -205,6 +205,7 @@ static volatile int g_active_list = -1;
 #define UI_WEATHER   1
 #define UI_ALARMS    2
 #define UI_TAGLISTS  3
+#define UI_HELP      4
 static volatile int g_ui_mode = UI_SLIDESHOW;
 static int g_weather_tab = 0;   /* 0 = hourly, 1 = daily */
 static int g_alarm_sel = 0;
@@ -1598,6 +1599,18 @@ int main(void) {
                     g_alarm_edit = 0;
                 }
             }
+        } else if (g_ui_mode == UI_HELP) {
+            if (pressed & PSP_CTRL_CROSS) {
+                cfg.clock_on = !cfg.clock_on;
+                cfg.weather_on = cfg.clock_on;
+            }
+            if (pressed & PSP_CTRL_LTRIGGER) {
+                g_ui_mode = UI_ALARMS;
+                g_alarm_edit = 0;
+                if (g_alarm_sel >= g_alarms.count) g_alarm_sel = 0;
+            }
+            if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
+            if (pressed & (PSP_CTRL_SELECT | PSP_CTRL_CIRCLE)) g_ui_mode = UI_SLIDESHOW;
         } else {
             /* Slideshow mode controls. */
             if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
@@ -1664,10 +1677,7 @@ int main(void) {
                 }
             }
             if (pressed & PSP_CTRL_START) paused = !paused;
-            if (pressed & PSP_CTRL_SELECT) {
-                cfg.clock_on = !cfg.clock_on;
-                cfg.weather_on = cfg.clock_on;
-            }
+            if (pressed & PSP_CTRL_SELECT) g_ui_mode = UI_HELP;
         }
 
         /* --- dwell timer (standalone mode) --- */
@@ -1770,6 +1780,8 @@ int main(void) {
                 uiDrawTagListOverlay(font, g_lists_count, list_sel,
                                      (list_sel >= 0 && list_sel < LISTS_MAX)
                                          ? g_list_preview[list_sel] : NULL);
+            } else if (g_ui_mode == UI_HELP) {
+                uiDrawHelpOverlay(font, cfg.clock_on, cfg.weather_on);
             } else {
                 uiDrawHud(font, cfg.clock_on, cfg.clock_size, cfg.weather_on);
                 if (font && (g_status[0] || paused)) {

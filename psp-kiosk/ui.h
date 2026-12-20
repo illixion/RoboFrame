@@ -44,4 +44,7 @@ void uiDrawAlertOverlay(intraFont *font, const char *text, unsigned int bg_abgr,
 void uiDrawTagListOverlay(intraFont *font, int count, int sel,
                           const char *preview);
 
+/* Quick button guide overlay. */
+void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on);
+
 #endif
