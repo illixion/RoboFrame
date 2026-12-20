@@ -77,8 +77,14 @@ static int camStartHardware(void *workarea) {
         netdbgLog("cam: sceUsbStart USBCAM failed 0x%08X", rc);
         return rc;
     }
+    /* If another USB mode (e.g. mass storage) is active, clear it first. */
+    int st = sceUsbGetState();
+    if (st & PSP_USB_ACTIVATED) {
+        sceUsbDeactivate(0);
+        sceKernelDelayThread(100 * 1000);
+    }
     rc = sceUsbActivate(PSP_USBCAM_PID);
-    if (rc < 0) {
+    if (rc < 0 && rc != (int)0x80243002) {
         netdbgLog("cam: sceUsbActivate failed 0x%08X", rc);
         return rc;
     }
