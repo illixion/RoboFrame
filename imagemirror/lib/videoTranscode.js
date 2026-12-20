@@ -64,7 +64,7 @@ const { Writable } = require('stream');
 // different budgets (a kiosk's 720p30 vs Hypnos's original 0p0fps)
 // don't collide. `0` in either slot means "no cap" (source resolution /
 // frame rate).
-const CACHE_RE = /\.h264(?:\.\d+p)?(?:\.\d+fps)?(?:\.x\d+)?\.mp4$|\.mjpeg$|\.poster\.jpg$/;
+const CACHE_RE = /\.h264(?:\.\d+p)?(?:\.\d+fps)?(?:\.x\d+)?(?:\.\d+s)?\.mp4$|\.mjpeg$|\.poster\.jpg$/;
 // HLS variant cache directories: `${id}.hls.${maxHeight}p.${maxFps}fps`.
 const HLS_DIR_RE = /\.hls\.\d+p\.\d+fps$/;
 // Pixel formats the Pi's (and every consumer) H.264 hardware decoder takes.
@@ -75,8 +75,9 @@ const HLS_IDLE_MS = 30000;
 const READ_CHUNK = 256 * 1024;
 
 // `plays` > 1 is a clip repeated that many times inside the file (see `playsFor`).
-function cacheName(id, maxHeight, maxFps, plays = 1) {
-  return `${id}.h264.${maxHeight}p.${maxFps}fps${plays > 1 ? `.x${plays}` : ''}.mp4`;
+// `maxSec` > 0 trims the output to that many seconds (`-t`).
+function cacheName(id, maxHeight, maxFps, plays = 1, maxSec = 0) {
+  return `${id}.h264.${maxHeight}p.${maxFps}fps${plays > 1 ? `.x${plays}` : ''}${maxSec > 0 ? `.${maxSec}s` : ''}.mp4`;
 }
 
 // Longest repeat count a looped encode may have, and the longest `loopfor`
@@ -253,8 +254,8 @@ function createVideoTranscoder({
     return true;
   }
 
-  function cachedFile(id, maxHeight = 1080, maxFps = 30, plays = 1) {
-    const p = path.join(cachePath, cacheName(id, maxHeight, maxFps, plays));
+  function cachedFile(id, maxHeight = 1080, maxFps = 30, plays = 1, maxSec = 0) {
+    const p = path.join(cachePath, cacheName(id, maxHeight, maxFps, plays, maxSec));
     return fs.existsSync(p) ? p : null;
   }
 
@@ -400,12 +401,13 @@ function createVideoTranscoder({
     ];
   }
 
-  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true, plays = 1 } = {}) {
+  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true, plays = 1, maxSec = 0 } = {}) {
     return [
       '-hide_banner', '-loglevel', 'error',
       ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat, [], plays),
       '-g', '60',
       ...(audio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2'] : ['-an']),
+      ...(maxSec > 0 ? ['-t', String(maxSec)] : []),
       // Fragmented MP4: playable from the first bytes, no seekable output
       // needed while the encode is still running.
       '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
@@ -418,7 +420,7 @@ function createVideoTranscoder({
   // can't stall the encode; viewers tail that file (see `follow`). A clean
   // exit renames it into the cache. The slot is held for the job's whole
   // life, across a GPU→software retry.
-  function startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays = 1) {
+  function startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays = 1, maxSec = 0) {
     const finalPath = path.join(cachePath, key);
     const job = {
       kind: 'mp4', key, id, finalPath, tempPath: null,
@@ -454,7 +456,7 @@ function createVideoTranscoder({
         },
         final(cb) { fs.close(fd, () => cb()); },
       });
-      const ff = spawn(ffmpegPath, encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { plays }), {
+      const ff = spawn(ffmpegPath, encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { plays, maxSec }), {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       job.ff = ff;
@@ -558,8 +560,8 @@ function createVideoTranscoder({
   // Serve the (id, caps) transcode to `res`: join the running encode, or
   // start one. Resolves false without touching `res` when no slot can be
   // had; the caller then chooses between a 503 and the raw file.
-  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30, plays = 1) {
-    const key = cacheName(id, maxHeight, maxFps, plays);
+  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30, plays = 1, maxSec = 0) {
+    const key = cacheName(id, maxHeight, maxFps, plays, maxSec);
     let job = jobs.get(key);
     if (!job) {
       const encoder = await detectEncoder();
@@ -568,7 +570,7 @@ function createVideoTranscoder({
       job = jobs.get(key); // started by a concurrent request during the probes
       if (!job) {
         if (!acquireSlot()) return false;
-        job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays);
+        job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays, maxSec);
       }
     }
     res.setHeader('Content-Type', 'video/mp4');

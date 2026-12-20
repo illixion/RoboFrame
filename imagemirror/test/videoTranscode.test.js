@@ -193,6 +193,31 @@ test('a looped encode lasts loopfor seconds in one fragmented mp4', { skip: !has
     assert.ok(seconds >= 2.8 && seconds <= 3.4, 'three plays of a 1 s clip: ' + seconds);
 });
 
+test('maxSec trims the encode and caches under its own name', { skip: !hasFfmpeg() }, async () => {
+    const dir = tmpDir();
+    const src = path.join(dir, 'long.mp4');
+    execFileSync('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error',
+        '-f', 'lavfi', '-i', 'testsrc=duration=6:size=320x242:rate=10',
+        '-c:v', 'mpeg4', src,
+    ]);
+    const t = createVideoTranscoder({ cachePath: dir, log: quietLog });
+    const res = fakeRes();
+    assert.equal(await t.stream({}, res, 8, src, 720, 30, 1, 2), true);
+    await new Promise((resolve) => res.on('end', resolve));
+    for (let i = 0; i < 50 && !t.cachedFile(8, 720, 30, 1, 2); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    const cached = t.cachedFile(8, 720, 30, 1, 2);
+    assert.ok(cached, 'the trimmed encode was committed under its own name');
+    assert.match(path.basename(cached), /\.2s\.mp4$/);
+    assert.equal(t.cachedFile(8, 720, 30), null, 'full-length cache entry is separate');
+    const seconds = Number(execFileSync('ffprobe', [
+        '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', cached,
+    ]).toString().trim());
+    assert.ok(seconds >= 1.8 && seconds <= 2.4, 'trimmed to ~2 s: ' + seconds);
+});
+
 test('prune drops oldest entries beyond the byte cap', async () => {
     const dir = tmpDir();
     const t = createVideoTranscoder({ cachePath: dir, maxCacheBytes: 250, log: quietLog });

@@ -1065,16 +1065,18 @@ async function processRequestV2(req, res) {
         // flush is what wedges a Pi's video firmware). Absent or 0: the clip
         // as it is.
         const loopFor = Math.max(0, Number(req.query.loopfor) || 0);
+        const rawMaxSec = Number(req.query.vmaxsec) || 0;
+        const maxSec = rawMaxSec > 0 ? Math.min(300, Math.max(1, Math.round(rawMaxSec))) : 0;
         const plays = loopFor > 0 ? await videoTranscoder.playsFor(parts.id, filePath, loopFor) : 1;
         if (cancelled || res.headersSent) return;
-        const cached = videoTranscoder.cachedFile(parts.id, vmaxh, vmaxfps, plays);
+        const cached = videoTranscoder.cachedFile(parts.id, vmaxh, vmaxfps, plays, maxSec);
         if (cached) {
           streamVideo(req, res, cached, 'video/mp4', parts.id, 'mp4');
           return;
         }
         if (plays > 1 || await videoTranscoder.sourceNeedsTranscode(parts.id, filePath, vmaxh, vmaxfps)) {
           if (cancelled || res.headersSent) return;
-          if (await videoTranscoder.stream(req, res, parts.id, filePath, vmaxh, vmaxfps, plays)) return;
+          if (await videoTranscoder.stream(req, res, parts.id, filePath, vmaxh, vmaxfps, plays, maxSec)) return;
           if (capped) {
             if (cancelled || res.headersSent) return;
             res.setHeader('Retry-After', '5');
