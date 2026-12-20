@@ -63,47 +63,61 @@ static int camLoadModules(void) {
 static int camStartHardware(void *workarea) {
     int rc;
     rc = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
+    netdbgLog("cam: start USBBUS rc=0x%08X", rc);
     if (rc < 0 && rc != (int)0x80243002) {
-        netdbgLog("cam: sceUsbStart USBBUS failed 0x%08X", rc);
         return rc;
     }
     rc = sceUsbStart(PSP_USBACC_DRIVERNAME, 0, 0);
+    netdbgLog("cam: start USBACC rc=0x%08X", rc);
     if (rc < 0 && rc != (int)0x80243002) {
-        netdbgLog("cam: sceUsbStart USBACC failed 0x%08X", rc);
         return rc;
     }
     rc = sceUsbStart(PSP_USBCAM_DRIVERNAME, 0, 0);
+    netdbgLog("cam: start USBCAM rc=0x%08X", rc);
     if (rc < 0 && rc != (int)0x80243002) {
-        netdbgLog("cam: sceUsbStart USBCAM failed 0x%08X", rc);
         return rc;
     }
-    /* If another USB mode (e.g. mass storage) is active, clear it first. */
-    int st = sceUsbGetState();
-    if (st & PSP_USB_ACTIVATED) {
-        sceUsbDeactivate(0);
-        sceKernelDelayThread(100 * 1000);
-    }
+    int st0 = sceUsbGetState();
+    netdbgLog("cam: initial usb state=0x%08X", st0);
+
     rc = sceUsbActivate(PSP_USBCAM_PID);
     if (rc < 0 && rc != (int)0x80243002) {
         netdbgLog("cam: sceUsbActivate failed 0x%08X", rc);
         return rc;
     }
+    netdbgLog("cam: sceUsbActivate rc=0x%08X", rc);
 
-    /* Wait up to 4 seconds for the Go!Cam to enumerate on USB. */
+    /* Wait up to 4 seconds for USB activated / connected, logging state transitions. */
+    int last_st = -1;
     int connected = 0;
     for (int i = 0; i < 40 && (!g_running || *g_running); i++) {
         int state = sceUsbGetState();
-        if (state & PSP_USB_CONNECTION_ESTABLISHED) {
-            connected = 1;
-            break;
+        if (state != last_st) {
+            netdbgLog("cam: usb state=0x%08X", state);
+            last_st = state;
+        }
+        if ((state & PSP_USB_CONNECTION_ESTABLISHED) ||
+            (state & PSP_USB_ACTIVATED)) {
+            if (state & PSP_USB_CONNECTION_ESTABLISHED) {
+                connected = 1;
+                break;
+            }
+            /* Some Go!Cam units stay at ACTIVATED until SetupVideo runs; give
+             * it ~1s to establish, then proceed anyway. */
+            if (i >= 10) {
+                connected = 1;
+                break;
+            }
         }
         sceKernelDelayThread(100 * 1000);
     }
     if (!connected) {
-        netdbgLog("cam: no Go!Cam detected on USB");
+        netdbgLog("cam: timeout waiting for Go!Cam (last state=0x%08X)", last_st);
         sceUsbDeactivate(PSP_USBCAM_PID);
         return -1;
     }
+
+    sceKernelDelayThread(200 * 1000);
 
     PspUsbCamSetupVideoParam param;
     memset(&param, 0, sizeof(param));
