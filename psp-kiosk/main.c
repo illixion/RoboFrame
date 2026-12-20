@@ -209,10 +209,12 @@ static volatile int g_active_list = -1;
 #define UI_ALARMS    2
 #define UI_TAGLISTS  3
 #define UI_HELP      4
+#define UI_SETTINGS  5
 static volatile int g_ui_mode = UI_SLIDESHOW;
 static int g_weather_tab = 0;   /* 0 = hourly, 1 = daily */
 static int g_alarm_sel = 0;
 static int g_alarm_edit = 0;    /* 0 = browse, 1 = hour, 2 = min, 3 = days */
+static int g_settings_sel = 0;
 
 /* --- showText alert overlay state --- */
 
@@ -240,7 +242,7 @@ static char g_local_ip[32] = "unknown";
 
 /* Outgoing WS message queue (thread-safe SPSC-style ring). */
 #define OUTQ_N 12
-static char g_outq[OUTQ_N][256];
+static char g_outq[OUTQ_N][384];
 static volatile int g_outq_w = 0, g_outq_r = 0;
 
 static void wsEnqueue(const char *msg) {
@@ -1054,6 +1056,120 @@ done:
     cJSON_Delete(root);
 }
 
+static void enqueueSlideshowConfig(void) {
+    if (!g_ws_up) return;
+    char cfgmsg[384];
+    snprintf(cfgmsg, sizeof(cfgmsg),
+             "{\"sessionId\":\"" SESSION_ID "\",\"action\":\"slideshowConfig\","
+             "\"payload\":{\"deviceId\":\"%s\",\"interval\":%d,"
+             "\"ratio\":%.3f,\"width\":%d,\"height\":%d,"
+             "\"lowmem\":%s,\"gif\":true}}",
+             cfg.device_id, cfg.dwell_sec * 1000,
+             cfg.ratio_mode == 0 ? 1.765 : 0.0,
+             SCR_W, SCR_H, cfg.lowmem ? "true" : "false");
+    wsEnqueue(cfgmsg);
+}
+
+static void enqueueDisplaySync(int enabled) {
+    if (!g_ws_up) return;
+    char msg[128];
+    snprintf(msg, sizeof(msg),
+             "{\"sessionId\":\"" SESSION_ID "\","
+             "\"action\":\"displaySync\","
+             "\"payload\":{\"enabled\":%s}}",
+             enabled ? "true" : "false");
+    wsEnqueue(msg);
+}
+
+static void applySettingDelta(int idx, int dir) {
+    static const float CLOCK_SIZES[] = { 1.0f, 1.2f, 1.4f, 1.8f };
+    switch (idx) {
+    case 0: /* Display Sync */
+        cfg.display_sync = !cfg.display_sync;
+        enqueueDisplaySync(cfg.display_sync);
+        break;
+    case 1: /* Ratio Mode */
+        cfg.ratio_mode = !cfg.ratio_mode;
+        enqueueSlideshowConfig();
+        break;
+    case 2: /* Clock HUD */
+        cfg.clock_on = !cfg.clock_on;
+        break;
+    case 3: /* Weather HUD */
+        cfg.weather_on = !cfg.weather_on;
+        break;
+    case 4: { /* Clock Size */
+        int cur = 2;
+        for (int i = 0; i < 4; i++)
+            if (cfg.clock_size <= CLOCK_SIZES[i] + 0.05f) { cur = i; break; }
+        cur = (cur + dir + 4) % 4;
+        cfg.clock_size = CLOCK_SIZES[cur];
+        break;
+    }
+    case 5: { /* Brightness (%) */
+        int pct = (g_brightness * 100 + 127) / 255;
+        pct = ((pct + 5) / 10) * 10 + dir * 10;
+        if (pct < 10) pct = 10;
+        if (pct > 100) pct = 100;
+        g_brightness = (pct * 255 + 50) / 100;
+        if (g_hw_display && g_display_on) kdispSetBrightness(pct);
+        if (g_ws_up) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\","
+                     "\"state\":\"%s\",\"brightness\":%d}}",
+                     cfg.device_id, g_display_on ? "on" : "off", (int)g_brightness);
+            wsEnqueue(msg);
+        }
+        break;
+    }
+    case 6: /* Dwell Seconds */
+        cfg.dwell_sec += dir * 5;
+        if (cfg.dwell_sec < 5) cfg.dwell_sec = 5;
+        if (cfg.dwell_sec > 120) cfg.dwell_sec = 120;
+        enqueueSlideshowConfig();
+        break;
+    case 7: /* Fade Duration */
+        cfg.fade_ms += dir * 100;
+        if (cfg.fade_ms < 0) cfg.fade_ms = 0;
+        if (cfg.fade_ms > 1500) cfg.fade_ms = 1500;
+        break;
+    case 8: /* Camera Motion */
+        cfg.cam_enabled = !cfg.cam_enabled;
+        break;
+    case 9: /* Cam Pixel Thresh */
+        cfg.cam_pixel_thresh += dir * 2;
+        if (cfg.cam_pixel_thresh < 4) cfg.cam_pixel_thresh = 4;
+        if (cfg.cam_pixel_thresh > 200) cfg.cam_pixel_thresh = 200;
+        break;
+    case 10: /* Cam Motion % */
+        cfg.cam_motion_pct += dir;
+        if (cfg.cam_motion_pct < 1) cfg.cam_motion_pct = 1;
+        if (cfg.cam_motion_pct > 50) cfg.cam_motion_pct = 50;
+        break;
+    case 11: /* Cam Idle Sleep */
+        cfg.cam_idle_sec += dir * 5;
+        if (cfg.cam_idle_sec < 5) cfg.cam_idle_sec = 5;
+        if (cfg.cam_idle_sec > 300) cfg.cam_idle_sec = 300;
+        break;
+    case 12: /* Alarm Volume */
+        cfg.alarm_volume += dir * 5;
+        if (cfg.alarm_volume < 0) cfg.alarm_volume = 0;
+        if (cfg.alarm_volume > 100) cfg.alarm_volume = 100;
+        break;
+    case 13: /* Audio Volume */
+        cfg.audio_volume += dir * 5;
+        if (cfg.audio_volume < 0) cfg.audio_volume = 0;
+        if (cfg.audio_volume > 100) cfg.audio_volume = 100;
+        break;
+    case 14: /* Snooze Minutes */
+        cfg.alarm_snooze_min += dir;
+        if (cfg.alarm_snooze_min < 1) cfg.alarm_snooze_min = 1;
+        if (cfg.alarm_snooze_min > 30) cfg.alarm_snooze_min = 30;
+        break;
+    }
+}
+
 static int wsThread(SceSize args, void *argp) {
     while (g_running && !g_net_ready) sceKernelDelayThread(200 * 1000);
 
@@ -1075,13 +1191,15 @@ static int wsThread(SceSize args, void *argp) {
         snprintf(cfgmsg, sizeof(cfgmsg),
                  "{\"sessionId\":\"" SESSION_ID "\",\"action\":\"slideshowConfig\","
                  "\"payload\":{\"deviceId\":\"%s\",\"interval\":%d,"
-                 "\"ratio\":1.765,\"width\":%d,\"height\":%d,"
+                 "\"ratio\":%.3f,\"width\":%d,\"height\":%d,"
                  "\"lowmem\":%s,\"gif\":true}}",
-                 cfg.device_id, cfg.dwell_sec * 1000, SCR_W, SCR_H,
-                 cfg.lowmem ? "true" : "false");
+                 cfg.device_id, cfg.dwell_sec * 1000,
+                 cfg.ratio_mode == 0 ? 1.765 : 0.0,
+                 SCR_W, SCR_H, cfg.lowmem ? "true" : "false");
         if (wsSendText(s, cfgmsg) < 0) { wsClose(s); continue; }
         g_ws_up = 1;
         setToast("sync: connected", 0, 2000);
+        if (cfg.display_sync) enqueueDisplaySync(1);
 
         /* Proactively report initial state so HA/MQTT discovery creates all
          * entities (backlight, suppress, motion, connected) immediately. */
@@ -1402,6 +1520,8 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         g_ui_mode = UI_WEATHER; snprintf(reply, rlen, "OK\n");
     } else if (!strcmp(cmd, "ui alarms")) {
         g_ui_mode = UI_ALARMS; snprintf(reply, rlen, "OK\n");
+    } else if (!strcmp(cmd, "ui settings")) {
+        g_ui_mode = UI_SETTINGS; snprintf(reply, rlen, "OK\n");
     } else {
         snprintf(reply, rlen, "ERR unknown cmd '%s' (try 'help')\n", cmd);
     }
@@ -1711,9 +1831,11 @@ int main(void) {
                 }
             }
         } else if (g_ui_mode == UI_HELP) {
+            if (pressed & PSP_CTRL_SQUARE) g_ui_mode = UI_SETTINGS;
             if (pressed & PSP_CTRL_CROSS) {
                 cfg.clock_on = !cfg.clock_on;
                 cfg.weather_on = cfg.clock_on;
+                configSave();
             }
             if (pressed & PSP_CTRL_LTRIGGER) {
                 g_ui_mode = UI_ALARMS;
@@ -1722,6 +1844,54 @@ int main(void) {
             }
             if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
             if (pressed & (PSP_CTRL_SELECT | PSP_CTRL_CIRCLE)) g_ui_mode = UI_SLIDESHOW;
+        } else if (g_ui_mode == UI_SETTINGS) {
+            static unsigned int srep_btn = 0;
+            static u64 srep_next = 0;
+            static int srep_count = 0;
+            u64 snow = 0;
+            sceRtcGetCurrentTick(&snow);
+            u64 sfreq = sceRtcGetTickResolution();
+            unsigned int sdir = 0;
+            const unsigned int SMASK = PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT;
+
+            if (pressed & SMASK) {
+                if (pressed & PSP_CTRL_UP) sdir = PSP_CTRL_UP;
+                else if (pressed & PSP_CTRL_DOWN) sdir = PSP_CTRL_DOWN;
+                else if (pressed & PSP_CTRL_LEFT) sdir = PSP_CTRL_LEFT;
+                else sdir = PSP_CTRL_RIGHT;
+                srep_btn = sdir;
+                srep_count = 0;
+                srep_next = snow + (sfreq * 360) / 1000;
+            } else if (srep_btn && (pad.Buttons & srep_btn)) {
+                if (snow >= srep_next) {
+                    sdir = srep_btn;
+                    srep_count++;
+                    unsigned int dms = srep_count >= 6 ? 60 : 120;
+                    srep_next = snow + (sfreq * dms) / 1000;
+                }
+            } else {
+                srep_btn = 0;
+            }
+
+            if (sdir == PSP_CTRL_UP)
+                g_settings_sel = (g_settings_sel + SETTINGS_COUNT - 1) % SETTINGS_COUNT;
+            else if (sdir == PSP_CTRL_DOWN)
+                g_settings_sel = (g_settings_sel + 1) % SETTINGS_COUNT;
+            else if (sdir == PSP_CTRL_LEFT)
+                applySettingDelta(g_settings_sel, -1);
+            else if (sdir == PSP_CTRL_RIGHT)
+                applySettingDelta(g_settings_sel, 1);
+
+            if (pressed & PSP_CTRL_CROSS) {
+                applySettingDelta(g_settings_sel, 1);
+                configSave();
+            }
+            if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_SELECT)) {
+                srep_btn = 0;
+                int ok = configSave() == 0;
+                setToast(ok ? "settings saved" : "settings save failed", !ok, 2000);
+                g_ui_mode = UI_SLIDESHOW;
+            }
         } else {
             /* Slideshow mode controls. */
             if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
@@ -1893,6 +2063,9 @@ int main(void) {
                                          ? g_list_preview[list_sel] : NULL);
             } else if (g_ui_mode == UI_HELP) {
                 uiDrawHelpOverlay(font, cfg.clock_on, cfg.weather_on);
+            } else if (g_ui_mode == UI_SETTINGS) {
+                int bpct = (g_brightness * 100 + 127) / 255;
+                uiDrawSettingsOverlay(font, g_settings_sel, bpct, g_we_are_driver);
             } else {
                 uiDrawHud(font, cfg.clock_on, cfg.clock_size, cfg.weather_on);
                 if (font && (g_status[0] || paused)) {

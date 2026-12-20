@@ -22,10 +22,13 @@ typedef struct {
     int  alarm_snooze_min;  /* snooze duration in minutes */
     int  alarm_volume;      /* 0..100 */
     int  audio_volume;      /* 0..100 for network playAudio */
+    int  display_sync;      /* 1 = claim displaySync on connect */
+    int  ratio_mode;        /* 0 = match 16:9 (1.765), 1 = any aspect */
 } KioskConfig;
 
 extern KioskConfig cfg;
 
 void configLoad(void);
+int  configSave(void);
 
 #endif

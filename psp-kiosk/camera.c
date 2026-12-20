@@ -41,7 +41,7 @@ void cameraSimulateMotion(void) {
 }
 
 int cameraWantDisplayOn(void) {
-    if (!g_cam_status.active) return -1;
+    if (!cfg.cam_enabled || !g_cam_status.active) return -1;
     return g_cam_status.motion_detected ? 1 : 0;
 }
 

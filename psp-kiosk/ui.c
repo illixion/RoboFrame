@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "config.h"
 #include "weather.h"
 #include "alarm.h"
 
@@ -514,7 +515,85 @@ void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on) {
         y += 26;
     }
 
-    intraFontSetStyle(font, 0.58f, COL_GRAY, 0xFF000000, 0.0f, INTRAFONT_ALIGN_CENTER);
+    intraFontSetStyle(font, 0.56f, COL_GRAY, 0xFF000000, 0.0f, INTRAFONT_ALIGN_CENTER);
     intraFontPrint(font, SCR_W / 2, SCR_H - 22,
-                   "X: toggle clock/weather HUD    L: Alarms    R: Weather    SELECT/O: close");
+                   "SQUARE: Settings   X: HUD   L: Alarms   R: Weather   SELECT/O: close");
+}
+
+void uiDrawSettingsOverlay(intraFont *font, int sel, int brightness_pct,
+                           int display_sync_active) {
+    if (!font) return;
+    uiDrawRect(16, 12, SCR_W - 16, SCR_H - 12, COL_PANEL);
+    uiDrawBorder(16, 12, SCR_W - 16, SCR_H - 12, 2, 0xFF405070u);
+
+    intraFontActivate(font);
+    intraFontSetStyle(font, 0.88f, COL_WHITE, 0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+    intraFontPrint(font, 30.0f, 34.0f, "Settings");
+
+    static const char *LABELS[SETTINGS_COUNT] = {
+        "Display Sync",
+        "Ratio Mode",
+        "Clock HUD",
+        "Weather HUD",
+        "Clock Size",
+        "Brightness",
+        "Dwell Seconds",
+        "Fade Duration",
+        "Camera Motion",
+        "Cam Pixel Thresh",
+        "Cam Motion %",
+        "Cam Idle Sleep",
+        "Alarm Volume",
+        "Audio Volume",
+        "Snooze Minutes",
+    };
+
+    char vals[SETTINGS_COUNT][32];
+    snprintf(vals[0],  sizeof(vals[0]),  "%s", cfg.display_sync ? (display_sync_active ? "ON (driver)" : "ON") : "OFF");
+    snprintf(vals[1],  sizeof(vals[1]),  "%s", cfg.ratio_mode == 0 ? "16:9 Match" : "Any Aspect");
+    snprintf(vals[2],  sizeof(vals[2]),  "%s", cfg.clock_on ? "ON" : "OFF");
+    snprintf(vals[3],  sizeof(vals[3]),  "%s", cfg.weather_on ? "ON" : "OFF");
+    snprintf(vals[4],  sizeof(vals[4]),  "%.1fx", cfg.clock_size);
+    snprintf(vals[5],  sizeof(vals[5]),  "%d%%", brightness_pct);
+    snprintf(vals[6],  sizeof(vals[6]),  "%ds", cfg.dwell_sec);
+    snprintf(vals[7],  sizeof(vals[7]),  "%dms", cfg.fade_ms);
+    snprintf(vals[8],  sizeof(vals[8]),  "%s", cfg.cam_enabled ? "ON" : "OFF");
+    snprintf(vals[9],  sizeof(vals[9]),  "%d", cfg.cam_pixel_thresh);
+    snprintf(vals[10], sizeof(vals[10]), "%d%%", cfg.cam_motion_pct);
+    snprintf(vals[11], sizeof(vals[11]), "%ds", cfg.cam_idle_sec);
+    snprintf(vals[12], sizeof(vals[12]), "%d%%", cfg.alarm_volume);
+    snprintf(vals[13], sizeof(vals[13]), "%d%%", cfg.audio_volume);
+    snprintf(vals[14], sizeof(vals[14]), "%dm", cfg.alarm_snooze_min);
+
+    char posbuf[24];
+    snprintf(posbuf, sizeof(posbuf), "%d / %d", sel + 1, SETTINGS_COUNT);
+    intraFontSetStyle(font, 0.62f, COL_GRAY, 0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
+    intraFontPrint(font, SCR_W - 30, 33.0f, posbuf);
+
+    const int VISIBLE = 8;
+    int top = sel - VISIBLE / 2;
+    if (top > SETTINGS_COUNT - VISIBLE) top = SETTINGS_COUNT - VISIBLE;
+    if (top < 0) top = 0;
+
+    for (int i = 0; i < VISIBLE && (top + i) < SETTINGS_COUNT; i++) {
+        int idx = top + i;
+        int y0 = 46 + i * 24;
+        int is_sel = (idx == sel);
+        uiDrawRect(28, y0, SCR_W - 28, y0 + 21, is_sel ? COL_SEL : COL_CARD);
+        intraFontActivate(font);
+        intraFontSetStyle(font, 0.68f, is_sel ? COL_WHITE : COL_DIM,
+                          0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+        intraFontPrint(font, 38.0f, (float)(y0 + 15), LABELS[idx]);
+
+        char vline[40];
+        if (is_sel) snprintf(vline, sizeof(vline), "< %s >", vals[idx]);
+        else snprintf(vline, sizeof(vline), "%s", vals[idx]);
+        intraFontSetStyle(font, 0.68f, is_sel ? COL_YELLOW : COL_CYAN,
+                          0xFF000000, 0.0f, INTRAFONT_ALIGN_RIGHT);
+        intraFontPrint(font, SCR_W - 38, (float)(y0 + 15), vline);
+    }
+
+    intraFontSetStyle(font, 0.56f, COL_GRAY, 0xFF000000, 0.0f, INTRAFONT_ALIGN_CENTER);
+    intraFontPrint(font, SCR_W / 2, SCR_H - 22,
+                   "UP/DOWN select   LEFT/RIGHT adjust (hold)   X toggle   O/SELECT save & close");
 }

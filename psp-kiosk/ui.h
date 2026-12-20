@@ -47,4 +47,9 @@ void uiDrawTagListOverlay(intraFont *font, int count, int sel,
 /* Quick button guide overlay. */
 void uiDrawHelpOverlay(intraFont *font, int clock_on, int weather_on);
 
+/* Full-screen persistent Settings overlay. */
+#define SETTINGS_COUNT 15
+void uiDrawSettingsOverlay(intraFont *font, int sel, int brightness_pct,
+                           int display_sync_active);
+
 #endif
