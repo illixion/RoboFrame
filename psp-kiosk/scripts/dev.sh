@@ -14,6 +14,7 @@ make -C "$HERE"
 python3 "$HERE/scripts/upload.py" "$PSP_IP" "$HERE/EBOOT.PBP" --relaunch
 
 echo "Waiting for $PSP_IP:9999 to come back..."
+sleep 4
 for i in $(seq 1 40); do
     if nc -z -w 1 "$PSP_IP" 9999 2>/dev/null; then
         break

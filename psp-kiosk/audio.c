@@ -20,7 +20,7 @@
 #include <mpg123.h>
 
 #define AUDIO_SAMPLE_RATE 44100
-#define AUDIO_SAMPLES_PER_BUF 1024
+#define AUDIO_SAMPLES_PER_BUF 2048
 #define MAX_AUDIO_BYTES (2 * 1024 * 1024)
 #define MAX_PLAY_SECONDS 30
 
@@ -268,30 +268,39 @@ static void playWavBuffer(int ch, const unsigned char *buf, int len, int vol) {
     int max_out_frames = AUDIO_SAMPLE_RATE * MAX_PLAY_SECONDS;
     int out_frames = 0;
 
-    static short __attribute__((aligned(64))) out[AUDIO_SAMPLES_PER_BUF * 2];
+    static short __attribute__((aligned(64))) out[2][AUDIO_SAMPLES_PER_BUF * 2];
+    int bi = 0;
     while ((int)src_pos < total_frames && out_frames < max_out_frames &&
            !g_stop_url && !g_alarm_on && (!g_running || *g_running)) {
+        short *dst = out[bi];
         int i = 0;
-        for (; i < AUDIO_SAMPLES_PER_BUF && (int)src_pos < total_frames; i++) {
-            int si = (int)src_pos;
-            const unsigned char *sp = pcm + si * bytes_per_sample;
-            short l = 0, r = 0;
-            if (fmt_bits == 16) {
-                l = (short)(sp[0] | (sp[1] << 8));
-                r = (fmt_ch == 2) ? (short)(sp[2] | (sp[3] << 8)) : l;
-            } else {
-                l = (short)(((int)sp[0] - 128) << 8);
-                r = (fmt_ch == 2) ? (short)(((int)sp[1] - 128) << 8) : l;
+        if (fmt_rate == AUDIO_SAMPLE_RATE && fmt_bits == 16 && fmt_ch == 2) {
+            int rem = total_frames - (int)src_pos;
+            int chunk = rem < AUDIO_SAMPLES_PER_BUF ? rem : AUDIO_SAMPLES_PER_BUF;
+            memcpy(dst, pcm + (int)src_pos * 4, (size_t)chunk * 4);
+            src_pos += chunk;
+            i = chunk;
+        } else {
+            for (; i < AUDIO_SAMPLES_PER_BUF && (int)src_pos < total_frames; i++) {
+                int si = (int)src_pos;
+                const unsigned char *sp = pcm + si * bytes_per_sample;
+                short l = 0, r = 0;
+                if (fmt_bits == 16) {
+                    l = (short)(sp[0] | (sp[1] << 8));
+                    r = (fmt_ch == 2) ? (short)(sp[2] | (sp[3] << 8)) : l;
+                } else {
+                    l = (short)(((int)sp[0] - 128) << 8);
+                    r = (fmt_ch == 2) ? (short)(((int)sp[1] - 128) << 8) : l;
+                }
+                dst[i * 2] = l;
+                dst[i * 2 + 1] = r;
+                src_pos += step;
             }
-            out[i * 2] = l;
-            out[i * 2 + 1] = r;
-            src_pos += step;
         }
-        for (; i < AUDIO_SAMPLES_PER_BUF; i++) {
-            out[i * 2] = 0;
-            out[i * 2 + 1] = 0;
-        }
-        sceAudioOutputBlocking(ch, vol, out);
+        if (i < AUDIO_SAMPLES_PER_BUF)
+            memset(dst + i * 2, 0, (size_t)(AUDIO_SAMPLES_PER_BUF - i) * 4);
+        sceAudioOutputBlocking(ch, vol, dst);
+        bi ^= 1;
         out_frames += AUDIO_SAMPLES_PER_BUF;
     }
 }
@@ -311,14 +320,16 @@ static void playMp3Buffer(int ch, const unsigned char *buf, int len, int vol) {
 
     long rate = 0;
     int channels = 0, encoding = 0;
-    static short __attribute__((aligned(64))) out[AUDIO_SAMPLES_PER_BUF * 2];
+    static short __attribute__((aligned(64))) out[2][AUDIO_SAMPLES_PER_BUF * 2];
+    int bi = 0;
     int max_out_frames = AUDIO_SAMPLE_RATE * MAX_PLAY_SECONDS;
     int out_frames = 0;
 
     while (!g_stop_url && !g_alarm_on && out_frames < max_out_frames &&
            (!g_running || *g_running)) {
+        short *dst = out[bi];
         size_t done = 0;
-        int rc = mpg123_read(mh, (unsigned char *)out, sizeof(out), &done);
+        int rc = mpg123_read(mh, (unsigned char *)dst, sizeof(out[0]), &done);
         if (rc == MPG123_NEW_FORMAT) {
             mpg123_getformat(mh, &rate, &channels, &encoding);
             mpg123_format_none(mh);
@@ -326,8 +337,9 @@ static void playMp3Buffer(int ch, const unsigned char *buf, int len, int vol) {
             continue;
         }
         if (done > 0) {
-            if (done < sizeof(out)) memset((unsigned char *)out + done, 0, sizeof(out) - done);
-            sceAudioOutputBlocking(ch, vol, out);
+            if (done < sizeof(out[0])) memset((unsigned char *)dst + done, 0, sizeof(out[0]) - done);
+            sceAudioOutputBlocking(ch, vol, dst);
+            bi ^= 1;
             out_frames += AUDIO_SAMPLES_PER_BUF;
         }
         if (rc == MPG123_DONE || rc == MPG123_NEED_MORE || rc < 0) break;
@@ -372,14 +384,17 @@ static int audioThread(SceSize args, void *argp) {
         return 0;
     }
 
-    static short __attribute__((aligned(64))) chime_buf[AUDIO_SAMPLES_PER_BUF * 2];
+    static short __attribute__((aligned(64))) chime_buf[2][AUDIO_SAMPLES_PER_BUF * 2];
+    int chime_bi = 0;
     int alarm_cursor = 0;
 
     while (!g_running || *g_running) {
         if (g_alarm_on) {
             int vol = (cfg.alarm_volume * PSP_AUDIO_VOLUME_MAX) / 100;
-            fillAlarmChunk(chime_buf, AUDIO_SAMPLES_PER_BUF, &alarm_cursor);
-            sceAudioOutputBlocking(ch, vol, chime_buf);
+            short *dst = chime_buf[chime_bi];
+            fillAlarmChunk(dst, AUDIO_SAMPLES_PER_BUF, &alarm_cursor);
+            sceAudioOutputBlocking(ch, vol, dst);
+            chime_bi ^= 1;
             continue;
         }
         alarm_cursor = 0;
@@ -417,7 +432,7 @@ static int audioThread(SceSize args, void *argp) {
 
 void audioStart(const volatile int *running_flag) {
     g_running = running_flag;
-    SceUID th = sceKernelCreateThread("audio", audioThread, 0x22,
-                                      0x10000, PSP_THREAD_ATTR_USER, 0);
+    SceUID th = sceKernelCreateThread("audio", audioThread, 0x12,
+                                      0x10000, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
     if (th >= 0) sceKernelStartThread(th, 0, 0);
 }
