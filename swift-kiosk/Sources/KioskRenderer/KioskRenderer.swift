@@ -740,7 +740,7 @@ public final class KioskRenderer {
             dirty = true
         }
 
-        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherCard($0, detailed: config.showWeatherDetails) } : nil
+        let weather = config.showWeather ? session.weather.map { KioskOverlay.weatherCard($0, detailed: config.showWeatherDetails, width: width, height: height) } : nil
         if weather != weatherCard {
             weatherCard = weather
             weatherTexture = weather.flatMap { text.weather($0, scale: Double(fontScale))?.texture() }

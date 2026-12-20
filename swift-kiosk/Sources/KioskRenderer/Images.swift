@@ -338,23 +338,22 @@ final class TextSetter {
         return RGBAImage(surface: box).roundingCorners(radius)
     }
 
-    /// The weather widget as a card, laid out like the web kiosk's: a large
-    /// icon and thin temperature with the conditions and feels-like beside
-    /// them, over equal-width forecast columns (time, icon, temperature, the
-    /// day's low, the chance of rain). Detailed, it takes Spatial Home's
-    /// panel in a denser form: the measurements as a grid of small tiles and
-    /// the forecast columns as tiles too, hourly over daily, with smaller
-    /// type and icons throughout. Sizes are at 1080p.
+    /// The weather widget as a card, matching the web kiosk and NativeClient:
+    /// a large icon and regular-weight temperature with conditions and
+    /// feels-like beside them, over equal-width forecast columns (time, icon,
+    /// temperature, daily low, rain chance, precipitation amount). In medium
+    /// and detailed densities, measurements and forecast cells render as
+    /// translucent rounded tiles. Sizes are tuned for a 23" 1920x1080 display
+    /// viewed from ~2 metres.
     func weather(_ card: KioskOverlay.WeatherCard, scale: Double) -> RGBAImage? {
         func px(_ value: Double) -> Int { max(1, Int((value * scale).rounded())) }
         let text = SDL_Color(r: 222, g: 222, b: 222, a: 255)
         let dim = SDL_Color(r: 154, g: 154, b: 154, a: 255)
         let rain = SDL_Color(r: 110, g: 198, b: 255, a: 255)
-        let detailed = card.isDetailed
-        /// A size for the compact card, or the smaller one the detailed card uses.
-        func size(_ compact: Int, _ dense: Int) -> Int { detailed ? dense : compact }
-        let padding = (x: px(detailed ? 14 : 22), y: px(detailed ? 11 : 18))
-        let gap = px(detailed ? 5 : 8)
+        let tiled = card.showsTiles
+        func size(_ compact: Int, _ dense: Int) -> Int { tiled ? dense : compact }
+        let padding = (x: px(tiled ? 20 : 22), y: px(tiled ? 16 : 18))
+        let gap = px(tiled ? 8 : 12)
 
         /// Rendered lines are freed when the card is done.
         var surfaces: [UnsafeMutablePointer<SDL_Surface>] = []
@@ -370,22 +369,22 @@ final class TextSetter {
         func stackHeight(_ stack: Stack) -> Int { stack.reduce(0) { $0 + $1.before + height($1.surface) } }
 
         // Current conditions.
-        let icon = render(card.icon, size(62, 36), text)
-        let temperature = render(card.temperature, size(60, 40), text, regular: true)
-        let title = render(card.title, size(24, 17), text)
-        let feels = card.feelsLike.flatMap { render($0, size(19, 13), dim, regular: true) }
-        let nowGap = px(detailed ? 10 : 14)
+        let icon = render(card.icon, size(60, 50), text)
+        let temperature = render(card.temperature, size(58, 50), text, regular: true)
+        let title = render(card.title, size(26, 24), text)
+        let feels = card.feelsLike.flatMap { render($0, size(20, 18), dim, regular: true) }
+        let nowGap = px(tiled ? 12 : 14)
         let detailWidth = max(width(title), width(feels))
-        let detailHeight = height(title) + (feels == nil ? 0 : px(2) + height(feels))
+        let detailHeight = height(title) + (feels == nil ? 0 : px(3) + height(feels))
         let nowWidth = width(icon) + nowGap + width(temperature) + nowGap + detailWidth
         let nowHeight = max(height(icon), height(temperature), detailHeight)
 
         // Measurement tiles, three to a row.
-        let tilePadding = (x: px(8), y: px(5))
+        let tilePadding = (x: px(10), y: px(8))
         let metrics: [Stack] = card.metrics.map { metric in
             var stack: Stack = []
-            if let s = render("\(metric.icon) \(metric.label)", 11, dim, regular: true) { stack.append((s, 0)) }
-            if let s = render(metric.value, 16, text) { stack.append((s, px(1))) }
+            if let s = render("\(metric.icon) \(metric.label)", 16, dim, regular: true) { stack.append((s, 0)) }
+            if let s = render(metric.value, 22, text) { stack.append((s, px(2))) }
             return stack
         }
         let metricColumns = 3
@@ -396,34 +395,37 @@ final class TextSetter {
         let metricsHeight = metricRows == 0 ? 0 : metricRows * metricHeight + (metricRows - 1) * gap
 
         // Forecast columns, all as wide as the widest.
-        let cellPadding = detailed ? px(5) : 0
-        let rows: [[Stack]] = card.rows.map { cells in
-            cells.map { cell in
+        let cellPadding = tiled ? px(7) : 0
+        let rows: [[Stack]] = card.rows.map { row in
+            row.cells.map { cell in
                 var stack: Stack = []
-                if let s = render(cell.label, size(18, 13), dim, regular: true) { stack.append((s, 0)) }
-                if let s = render(cell.icon, size(30, 20), text) { stack.append((s, px(2))) }
-                if let s = render(cell.temperature, size(22, 16), text) { stack.append((s, px(detailed ? 1 : 2))) }
-                if let low = cell.low, let s = render(low, size(18, 13), dim, regular: true) { stack.append((s, 0)) }
-                if let chance = cell.rain, let s = render(chance, size(17, 12), rain) { stack.append((s, px(1))) }
+                if let s = render(cell.label, size(19, 17), dim, regular: true) { stack.append((s, 0)) }
+                if let s = render(cell.icon, size(30, 26), text) { stack.append((s, px(3))) }
+                if let s = render(cell.temperature, size(24, 22), text) { stack.append((s, px(2))) }
+                if let low = cell.low, let s = render(low, size(19, 17), dim, regular: true) { stack.append((s, px(1))) }
+                if let chance = cell.rain, let s = render(chance, size(18, 16), rain) { stack.append((s, px(2))) }
+                if let amount = cell.precipitation, let s = render(amount, size(17, 15), rain, regular: true) {
+                    stack.append((s, px(cell.rain == nil ? 2 : 1)))
+                }
                 return stack
             }
         }
         let columnCount = rows.map(\.count).max() ?? 0
-        var columnWidth = rows.flatMap { $0.flatMap { $0.map { width($0.surface) } } }.reduce(px(detailed ? 36 : 64), max) + (detailed ? px(8) : 0)
+        var columnWidth = rows.flatMap { $0.flatMap { $0.map { width($0.surface) } } }.reduce(px(tiled ? 62 : 68), max) + (tiled ? px(10) : 0)
         let stripWidth = columnCount == 0 ? 0 : columnCount * columnWidth + (columnCount - 1) * gap
         let rowHeights = rows.map { ($0.map(stackHeight).max() ?? 0) + cellPadding * 2 }
 
         let contentWidth = max(nowWidth, stripWidth, metricsMinWidth)
-        if detailed, columnCount > 0 {
+        if tiled, columnCount > 0 {
             // Tiles fill the card's width, edge to edge with the grid above.
             columnWidth = (contentWidth - (columnCount - 1) * gap) / columnCount
         }
-        let sectionGap = px(detailed ? 8 : 16)
-        let divider = !detailed && !rows.isEmpty ? max(1, px(1)) : 0
+        let sectionGap = px(tiled ? 12 : 14)
+        let divider = !tiled && !rows.isEmpty ? max(1, px(1)) : 0
         var cardHeight = padding.y * 2 + nowHeight
         if !metrics.isEmpty { cardHeight += sectionGap + metricsHeight }
         if !rows.isEmpty {
-            cardHeight += detailed ? sectionGap : sectionGap * 2 + divider
+            cardHeight += tiled ? sectionGap : sectionGap * 2 + divider
             cardHeight += rowHeights.reduce(0, +) + (rows.count - 1) * gap
         }
         let cardWidth = contentWidth + padding.x * 2
@@ -440,7 +442,7 @@ final class TextSetter {
         // A tile: white at 9 % over the card's black, as one fill (SDL fills
         // replace pixels), with its corners rounded row by row.
         let tileColor = SDL_MapRGBA(panel.pointee.format, 30, 30, 32, 181)
-        let tileRadius = px(7)
+        let tileRadius = px(9)
         func tile(x: Int, y: Int, w: Int, h: Int) {
             let r = min(tileRadius, w / 2, h / 2)
             for dy in 0..<h {
@@ -467,7 +469,7 @@ final class TextSetter {
         x += width(temperature) + nowGap
         let detailTop = y + (nowHeight - detailHeight) / 2
         blit(title, x: x, y: detailTop)
-        blit(feels, x: x, y: detailTop + height(title) + px(2))
+        blit(feels, x: x, y: detailTop + height(title) + px(3))
         y += nowHeight
 
         if !metrics.isEmpty {
@@ -496,16 +498,16 @@ final class TextSetter {
             }
             for (row, rowHeight) in zip(rows, rowHeights) {
                 // Compact, the row centres under a wider current-conditions row.
-                var columnX = padding.x + (detailed ? 0 : (contentWidth - stripWidth) / 2)
+                var columnX = padding.x + (tiled ? 0 : (contentWidth - stripWidth) / 2)
                 for column in row {
-                    if detailed { tile(x: columnX, y: y, w: columnWidth, h: rowHeight) }
+                    if tiled { tile(x: columnX, y: y, w: columnWidth, h: rowHeight) }
                     stack(column, centeredIn: columnWidth, x: columnX, y: y + cellPadding)
                     columnX += columnWidth + gap
                 }
                 y += rowHeight + gap
             }
         }
-        return RGBAImage(surface: panel).roundingCorners(px(detailed ? 11 : 14))
+        return RGBAImage(surface: panel).roundingCorners(px(tiled ? 14 : 12))
     }
 
     /// The settings menu as one panel: a title, then each row's label on the

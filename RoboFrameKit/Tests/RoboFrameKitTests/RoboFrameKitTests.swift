@@ -116,6 +116,47 @@ struct RoboFrameDecodingTests {
         #expect(RoboFrameFrames.decode(frame)?.kind == nil)
     }
 
+    @Test("Weather card scales density with screen size and includes hourly precipitation")
+    func weatherCard() {
+        #expect(RoboFrameWeatherCard.Density.forSize(width: 390, height: 844) == .compact)
+        #expect(RoboFrameWeatherCard.Density.forSize(width: 844, height: 390) == .compact)
+        #expect(RoboFrameWeatherCard.Density.forSize(width: 800, height: 600) == .medium)
+        #expect(RoboFrameWeatherCard.Density.forSize(width: 1920, height: 1080) == .detailed)
+
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let weather = RoboFrameWeather(
+            entityId: "weather.home", name: "Home", condition: "rainy", temperature: 8,
+            humidity: 75, windSpeed: 18, uvIndex: 2,
+            units: .init(temperature: "°C", windSpeed: "km/h", precipitation: "mm"),
+            hourly: [
+                .init(date: start, condition: "rainy", temperature: 8, rainChance: 10, precipitation: 0.4),
+                .init(date: start.addingTimeInterval(3600), condition: "pouring", temperature: 7, rainChance: 80, precipitation: 2.0),
+                .init(date: start.addingTimeInterval(7200), condition: "cloudy", temperature: 7, rainChance: 0, precipitation: 0),
+                .init(date: start.addingTimeInterval(10_800), condition: "cloudy", temperature: 6, rainChance: 5, precipitation: 0.02),
+            ],
+            daily: [
+                .init(date: start, condition: "rainy", temperature: 10, low: 4, rainChance: 60, precipitation: 3.5),
+            ]
+        )
+        let compact = RoboFrameWeatherCard.build(from: weather, density: .compact, now: start)
+        #expect(compact.metrics.isEmpty)
+        #expect(compact.rows.count == 1 && compact.rows[0].isHourly)
+        #expect(compact.rows[0].cells.map(\.rain) == [nil, "80%", nil, nil])
+        #expect(compact.rows[0].cells.map(\.precipitation) == ["0.4mm", "2mm", nil, nil])
+
+        let medium = RoboFrameWeatherCard.build(from: weather, density: .medium, now: start)
+        #expect(medium.metrics.map(\.value) == ["75%", "5 m/s", "2"])
+        #expect(medium.rows.count == 1 && medium.rows[0].isHourly)
+
+        let detailed = RoboFrameWeatherCard.build(from: weather, density: .detailed, now: start)
+        #expect(detailed.rows.count == 2)
+        #expect(detailed.rows[0].isHourly && !detailed.rows[1].isHourly)
+        #expect(detailed.rows[1].cells[0].label == "Today")
+        #expect(detailed.rows[1].cells[0].low == "4°")
+        #expect(detailed.rows[1].cells[0].rain == "60%")
+        #expect(detailed.rows[1].cells[0].precipitation == "3.5mm")
+    }
+
     @Test("Liveness frames, unknown actions and non-frames")
     func controlFrames() {
         #expect(RoboFrameFrames.decode(#"{"action":"ping"}"#)?.kind == .ping)
