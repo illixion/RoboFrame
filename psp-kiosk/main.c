@@ -1,11 +1,6 @@
 /*
- * RoboFrame PSP kiosk — native slideshow client for imagemirror.
- *
- * Flow: connect WiFi (saved profile) → background thread polls
- * /random?json=1 for a post id (skipping videos), fetches the
- * server-resized JPEG via /get, decodes with libjpeg-turbo → main
- * thread crossfades between images at vsync and overlays an RTC
- * clock with intraFont. See README.md for config.txt keys.
+ * RoboFrame PSP kiosk — native slideshow, weather, alarm clock, motion-wake
+ * and full kiosk API client for imagemirror.
  */
 #include <pspkernel.h>
 #include <pspdisplay.h>
@@ -34,79 +29,26 @@
 #include <turbojpeg.h>
 #include <gif_lib.h>
 #include <intraFont.h>
+#include <cjson/cJSON.h>
 
+#include "config.h"
 #include "ws.h"
+#include "netdbg.h"
+#include "weather.h"
+#include "alarm.h"
+#include "camera.h"
+#include "audio.h"
+#include "ui.h"
 
 /* kdisp.prx syscall exports (weak import — only call when g_hw_display). */
 int kdispSetDisplay(int on);
 int kdispHasLcdPower(void);
 
-PSP_MODULE_INFO("RoboFramePSP", 0, 1, 0);
+PSP_MODULE_INFO("RoboFramePSP", 0, 2, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
-/* FIXED 14 MB heap — never use negative ("all but N") sizing here.
- * Thread stacks, kdisp.prx AND the real net PRXs (sceUtilityLoadNetModule
- * + the sceNetInit pool) all come from the remaining free user memory on
- * hardware; PPSSPP HLEs the net modules, so a too-greedy heap only fails
- * on a real PSP. Measured on 6.60 PRO-B10: -6144 left just 164 K free
- * (max block 84 K) — negative sizing does not behave there, net init and
- * thread creation died with NO_MEMORY/FAILED_ALLOC_MEMBLOCK. 14 MB
- * covers the two 1 MB textures + HTTP/GIF buffers; oversized GIF
- * animations already degrade gracefully. */
+/* Fixed 14 MB heap so thread stacks, kdisp.prx, net PRXs, and USB CAM PRXs
+ * all have room in remaining user memory on real PSP hardware. */
 PSP_HEAP_SIZE_KB(14 * 1024);
-
-#define SCR_W 480
-#define SCR_H 272
-#define BUF_W 512          /* framebuffer + texture stride */
-#define TEX_H 512          /* pow2 texture height */
-
-/* ---------------------------------------------------------------- config */
-
-static struct {
-    char host[128];
-    int  port;
-    char token[128];
-    char device_id[64];
-    char extra_query[256];  /* appended verbatim to /random, e.g. "&q=rating%3Asafe" */
-    int  dwell_sec;
-    int  fade_ms;
-    int  wifi_profile;
-    int  clock_on;
-    float clock_size;
-    int  lowmem;
-} cfg = {
-    .host = "", .port = 3123, .token = "", .device_id = "psp-kiosk",
-    .extra_query = "", .dwell_sec = 20, .fade_ms = 700,
-    .wifi_profile = 1, .clock_on = 1, .clock_size = 1.4f, .lowmem = 1,
-};
-
-static void configLoad(void) {
-    FILE *f = fopen("config.txt", "r");
-    if (!f) return;
-    char line[512];
-    while (fgets(line, sizeof(line), f)) {
-        char *nl = strpbrk(line, "\r\n");
-        if (nl) *nl = 0;
-        if (line[0] == '#' || line[0] == 0) continue;
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = 0;
-        const char *k = line, *v = eq + 1;
-        if      (!strcmp(k, "host"))         snprintf(cfg.host, sizeof(cfg.host), "%s", v);
-        else if (!strcmp(k, "port"))         cfg.port = atoi(v);
-        else if (!strcmp(k, "token"))        snprintf(cfg.token, sizeof(cfg.token), "%s", v);
-        else if (!strcmp(k, "device_id"))    snprintf(cfg.device_id, sizeof(cfg.device_id), "%s", v);
-        else if (!strcmp(k, "extra_query"))  snprintf(cfg.extra_query, sizeof(cfg.extra_query), "%s", v);
-        else if (!strcmp(k, "dwell_sec"))    cfg.dwell_sec = atoi(v);
-        else if (!strcmp(k, "fade_ms"))      cfg.fade_ms = atoi(v);
-        else if (!strcmp(k, "wifi_profile")) cfg.wifi_profile = atoi(v);
-        else if (!strcmp(k, "clock"))        cfg.clock_on = atoi(v);
-        else if (!strcmp(k, "clock_size"))   cfg.clock_size = (float)atof(v);
-        else if (!strcmp(k, "lowmem"))       cfg.lowmem = atoi(v);
-    }
-    fclose(f);
-    if (cfg.dwell_sec < 3) cfg.dwell_sec = 3;
-    if (cfg.fade_ms < 0) cfg.fade_ms = 0;
-}
 
 /* ------------------------------------------------------------ exit hooks */
 
@@ -130,33 +72,21 @@ static void setupCallbacks(void) {
 
 /* ----------------------------------------------------------------- state */
 
-/* Shared between main (render) thread and the fetch thread. PSP is a
- * single-core machine with cooperative preemption, so volatile flags with
- * a single writer per field are sufficient — no atomics needed. */
-
 typedef struct {
-    unsigned int *pixels;   /* BUF_W * TEX_H RGBA, 16-byte aligned — the
-                             * texture the GE samples (current frame) */
-    int w, h;               /* valid image area */
-    long id;                /* imagemirror post id */
-    /* Animated GIFs: packed w*h RGBA frames + per-frame delays. Static
-     * images leave anim NULL / nframes 1. */
+    unsigned int *pixels;   /* BUF_W * TEX_H RGBA, 16-byte aligned */
+    int w, h;
+    long id;
     unsigned char *anim;
     unsigned int *delays_ms;
-    /* Video posts (server-transcoded MJPEG): the compressed stream stays in
-     * RAM and frames are JPEG-decoded on demand at a fixed cadence — a
-     * 15 s clip is ~3 MB compressed vs ~90 MB as raw RGBA frames. */
     unsigned char *mjpeg;
-    unsigned int *mjpeg_off;   /* per-frame byte offsets into mjpeg */
+    unsigned int *mjpeg_off;
     int mjpeg_len;
-    int frame_ms;              /* fixed frame delay when delays_ms is NULL */
+    int frame_ms;
     int nframes, frame;
     u64 next_frame_tick;
 } Slot;
 
-/* Cap on decoded animation storage per slot. Two slots can be live at
- * once and the PSP-1000 only has ~24 MB of user RAM. */
-#define MAX_ANIM_BYTES (6 * 1024 * 1024)
+#define MAX_ANIM_BYTES (5 * 1024 * 1024)
 
 static void slotFreeAnim(Slot *s) {
     free(s->anim);
@@ -172,8 +102,6 @@ static void slotFreeAnim(Slot *s) {
     s->frame = 0;
 }
 
-/* Copy packed frame n into the slot's strided texture and flush it out of
- * the dcache so the GE sees it. */
 static void slotShowFrame(Slot *s, int n) {
     if (!s->anim || n >= s->nframes) return;
     const unsigned char *src = s->anim + (size_t)n * s->w * s->h * 4;
@@ -183,9 +111,6 @@ static void slotShowFrame(Slot *s, int n) {
     s->frame = n;
 }
 
-/* JPEG-decode MJPEG frame n straight into the slot's texture. ~30-40 ms at
- * 333 MHz for 480x272 — done in whichever thread advances the video, and
- * the vsync loop simply absorbs it (video is the only thing on screen). */
 static int mjpegShowFrame(Slot *s, int n) {
     if (!s->mjpeg || n >= s->nframes) return -1;
     unsigned int start = s->mjpeg_off[n];
@@ -208,43 +133,44 @@ static int mjpegShowFrame(Slot *s, int n) {
 }
 
 static Slot g_slot[2];
-static volatile int g_front = 0;          /* slot the main thread displays */
-static volatile int g_incoming = 0;       /* fetch thread filled back slot */
-static volatile int g_incoming_replay = 0; /* incoming is a history replay */
-static volatile int g_want_next = 1;      /* main asks fetch for an image */
-static volatile int g_have_image = 0;     /* at least one image ever shown */
-static char g_status[128] = "starting";   /* fetch thread → status line */
+static volatile int g_front = 0;
+static volatile int g_incoming = 0;
+static volatile int g_incoming_replay = 0;
+static volatile int g_want_next = 1;
+static volatile int g_have_image = 0;
+static char g_status[128] = "starting";
 static volatile int g_status_is_error = 0;
-static volatile u64 g_status_until = 0;   /* 0 = sticky, else expiry tick */
+static volatile u64 g_status_until = 0;
 
 static void setStatus(const char *msg, int is_error) {
     snprintf(g_status, sizeof(g_status), "%s", msg);
     g_status_is_error = is_error;
     g_status_until = 0;
+    if (msg && msg[0]) netdbgLog("%s%s", is_error ? "ERR: " : "", msg);
 }
 
-/* Transient toast: clears itself after ms (render loop enforces). */
 static void setToast(const char *msg, int is_error, int ms) {
     u64 now, freq = sceRtcGetTickResolution();
     sceRtcGetCurrentTick(&now);
     snprintf(g_status, sizeof(g_status), "%s", msg);
     g_status_is_error = is_error;
     g_status_until = now + (u64)ms * (freq / 1000);
+    if (msg && msg[0]) netdbgLog("toast: %s", msg);
 }
 
-/* --- navigation / remote-action mailboxes (main → fetch thread) --- */
+/* --- navigation / remote-action mailboxes --- */
 
-static volatile long g_req_id = -1;       /* -1 = pick random, else replay */
-static volatile int g_req_replay = 0;     /* don't append to history */
+static volatile long g_req_id = -1;
+static volatile int g_req_replay = 0;
 
 #define ACT_NONE  0
 #define ACT_SAVE  1
 #define ACT_BLOCK 2
 #define ACT_LISTS 3
+#define ACT_ALERT_IMG 4
 static volatile int g_action = ACT_NONE;
 static volatile long g_action_id = 0;
 
-/* Ring of recently shown post ids for LEFT/RIGHT navigation. */
 #define HIST_MAX 64
 static long g_hist[HIST_MAX];
 static int g_hist_len = 0, g_hist_pos = -1;
@@ -269,91 +195,84 @@ static void histPurge(long id) {
 /* --- tag-list picker state --- */
 
 #define LISTS_MAX 32
-static volatile int g_lists_count = -1;   /* -1 = not fetched yet */
+static volatile int g_lists_count = -1;
 static char g_list_preview[LISTS_MAX][48];
-static volatile int g_active_list = -1;   /* -1 = server default */
+static volatile int g_active_list = -1;
 
-/* --- WebSocket session state --- */
+/* --- UI overlay mode --- */
+
+#define UI_SLIDESHOW 0
+#define UI_WEATHER   1
+#define UI_ALARMS    2
+#define UI_TAGLISTS  3
+static volatile int g_ui_mode = UI_SLIDESHOW;
+static int g_weather_tab = 0;   /* 0 = hourly, 1 = daily */
+static int g_alarm_sel = 0;
+static int g_alarm_edit = 0;    /* 0 = browse, 1 = hour, 2 = min, 3 = days */
+
+/* --- showText alert overlay state --- */
+
+static volatile int g_alert_active = 0;
+static char g_alert_text[256];
+static unsigned int g_alert_bg = 0xFF000000u;
+static char g_alert_img_url[256];
+static unsigned int *g_alert_img_pixels = NULL;
+static volatile int g_alert_img_w = 0, g_alert_img_h = 0;
+
+/* --- WebSocket / display / power state --- */
 
 #define SESSION_ID "main"
-static volatile int g_ws_up = 0;          /* connected + configured */
-static volatile int g_ws_denied = 0;      /* 1008 close: bad token */
-static volatile int g_we_are_driver = 0;  /* displaySync mergeDriver == us */
-static volatile long g_last_ready_id = 0; /* imageReady dedup */
+static volatile int g_ws_up = 0;
+static volatile int g_ws_denied = 0;
+static volatile int g_we_are_driver = 0;
+static volatile long g_last_ready_id = 0;
 static volatile int g_display_on = 1;
-static int g_hw_display = 0;              /* kdisp.prx loaded */
-static volatile int g_net_ready = 0;      /* apctl got an IP */
+static volatile int g_brightness = 255;       /* 0..255 */
+static volatile int g_suppressed = 0;         /* HA setSuppress */
+static volatile int g_last_cam_vis = -1;      /* last reported visibility */
+static int g_hw_display = 0;
+static volatile int g_net_ready = 0;
+static char g_local_ip[32] = "unknown";
 
-/* Outgoing WS messages from other threads (main) — the ws thread owns
- * the socket and drains this. Single producer / single consumer. */
-#define OUTQ_N 8
-static char g_outq[OUTQ_N][192];
+/* Outgoing WS message queue (thread-safe SPSC-style ring). */
+#define OUTQ_N 12
+static char g_outq[OUTQ_N][256];
 static volatile int g_outq_w = 0, g_outq_r = 0;
 
 static void wsEnqueue(const char *msg) {
     int next = (g_outq_w + 1) % OUTQ_N;
-    if (next == g_outq_r) return; /* full — drop, requests are re-sendable */
+    if (next == g_outq_r) return;
     snprintf(g_outq[g_outq_w], sizeof(g_outq[0]), "%s", msg);
     g_outq_w = next;
 }
 
-/* --- naive JSON field extraction (flat, first occurrence after `from`) --- */
-
-static const char *jsonFind(const char *json, const char *key) {
-    char pat[48];
-    snprintf(pat, sizeof(pat), "\"%s\":", key);
-    return strstr(json, pat) ? strstr(json, pat) + strlen(pat) : NULL;
-}
-
-static long jsonLong(const char *json, const char *key, long def) {
-    const char *p = jsonFind(json, key);
-    if (!p) return def;
-    while (*p == ' ') p++;
-    if (*p == '-' || (*p >= '0' && *p <= '9')) return atol(p);
-    return def;
-}
-
-static int jsonStr(const char *json, const char *key, char *out, int outlen) {
-    const char *p = jsonFind(json, key);
-    if (!p) return -1;
-    while (*p == ' ') p++;
-    if (*p != '"') return -1;
-    p++;
-    int i = 0;
-    while (*p && *p != '"' && i < outlen - 1) out[i++] = *p++;
-    out[i] = 0;
-    return 0;
-}
-
-/* Case-insensitive header lookup (newlib hides strcasestr). */
-static char *findHeader(char *haystack, const char *needle) {
-    size_t nlen = strlen(needle);
-    for (char *p = haystack; *p; p++)
-        if (!strncasecmp(p, needle, nlen)) return p;
-    return NULL;
+static unsigned int parseHexColorABGR(const char *hex) {
+    if (!hex || !hex[0]) return 0xFF000000u;
+    if (*hex == '#') hex++;
+    unsigned int rgb = 0;
+    if (strlen(hex) == 6) {
+        rgb = (unsigned int)strtoul(hex, NULL, 16);
+    } else if (strlen(hex) == 3) {
+        unsigned int r = (unsigned int)(hex[0] >= 'a' ? hex[0] - 'a' + 10 : hex[0] >= 'A' ? hex[0] - 'A' + 10 : hex[0] - '0');
+        unsigned int g = (unsigned int)(hex[1] >= 'a' ? hex[1] - 'a' + 10 : hex[1] >= 'A' ? hex[1] - 'A' + 10 : hex[1] - '0');
+        unsigned int b = (unsigned int)(hex[2] >= 'a' ? hex[2] - 'a' + 10 : hex[2] >= 'A' ? hex[2] - 'A' + 10 : hex[2] - '0');
+        rgb = ((r * 17) << 16) | ((g * 17) << 8) | (b * 17);
+    } else {
+        return 0xFF000000u;
+    }
+    unsigned int r = (rgb >> 16) & 0xFF;
+    unsigned int g = (rgb >> 8) & 0xFF;
+    unsigned int b = rgb & 0xFF;
+    return 0xFF000000u | (b << 16) | (g << 8) | r;
 }
 
 /* ------------------------------------------------------------------- net */
 
 static int netInitOnce(const char **step) {
     int rc;
-    /* libcglue also imports sceUtilityGetSystemParamInt, but only gets
-     * linked after build.mak's SDK libs — referencing it here keeps all
-     * sceUtility stubs in one cluster, or psp-fixup-imports rejects the
-     * import table ("stubs out of order"). */
     int tz = 0;
     sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_TIMEZONE, &tz);
-    /* On real firmware utility modules load into the 4 MB volatile memory
-     * block (partition 5), which homebrew launched from the XMB may hold
-     * locked — then sceUtilityLoadNetModule dies with FAILED_ALLOC_MEMBLOCK
-     * (0x800200D9) no matter how much user RAM is free. Unlock it first;
-     * harmless error if it wasn't locked. PPSSPP HLEs the loads, so this
-     * only matters on hardware. */
     sceKernelVolatileMemUnlock(0);
-    /* 0x80110F02 = module already loaded (e.g. after a soft relaunch on
-     * CFW) — not a failure. Loads are retried: right after boot the module
-     * loader can fail transiently while the memory stick / XMB residue
-     * settles. */
     *step = "utility common";
     for (int try = 0; try < 5; try++) {
         rc = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
@@ -396,7 +315,6 @@ static int wifiConnect(void) {
     return -1;
 }
 
-/* Resolve host to an in_addr: dotted quad directly, else sceNetResolver. */
 static int resolveHost(const char *host, struct in_addr *out) {
     if (inet_aton(host, out)) return 0;
     int rid = -1;
@@ -408,9 +326,13 @@ static int resolveHost(const char *host, struct in_addr *out) {
     return rc;
 }
 
-/* recv/send that tolerate non-blocking sockets (PPSSPP's inet layer
- * returns EAGAIN instead of blocking): select() with a 15 s deadline,
- * retry on EAGAIN. Returns like recv(); -1 on timeout/error. */
+static char *findHeader(char *haystack, const char *needle) {
+    size_t nlen = strlen(needle);
+    for (char *p = haystack; *p; p++)
+        if (!strncasecmp(p, needle, nlen)) return p;
+    return NULL;
+}
+
 static int recvWait(int s, void *buf, int len) {
     for (;;) {
         fd_set rf;
@@ -443,23 +365,18 @@ static int sendAll(int s, const void *buf, int len) {
     return len;
 }
 
-/* Blocking HTTP/1.1 GET over a fresh socket. Returns malloc'd body (caller
- * frees), fills status/ctype. -1 on transport error. Reads by Content-Length
- * (imagemirror always sets it for buffered responses); falls back to
- * read-to-close. */
-static int httpGet(const char *path, unsigned char **body_out, int *len_out,
-                   int *http_status, char *ctype, int ctype_len) {
+static int httpGetHost(const char *host, int port, const char *path,
+                       unsigned char **body_out, int *len_out,
+                       int *http_status, char *ctype, int ctype_len) {
     *body_out = NULL; *len_out = 0; *http_status = 0;
     if (ctype_len > 0) ctype[0] = 0;
 
     struct in_addr addr;
-    if (resolveHost(cfg.host, &addr) < 0) { setStatus("dns lookup failed", 1); return -1; }
+    if (resolveHost(host, &addr) < 0) { setStatus("dns lookup failed", 1); return -1; }
 
     int s = socket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) { setStatus("socket() failed", 1); return -1; }
 
-    /* PSP's sceNetInet takes SO_RCVTIMEO as a u32 in microseconds, not a
-     * struct timeval — a timeval here reads as a ~15 microsecond timeout. */
     unsigned int timeout_us = 15 * 1000 * 1000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout_us, sizeof(timeout_us));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &timeout_us, sizeof(timeout_us));
@@ -467,7 +384,7 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
-    sin.sin_port = htons(cfg.port);
+    sin.sin_port = htons(port);
     sin.sin_addr = addr;
     if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
         if (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -490,11 +407,10 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
     char req[1024];
     int rl = snprintf(req, sizeof(req),
                       "GET %s HTTP/1.1\r\nHost: %s:%d\r\n"
-                      "User-Agent: RoboFramePSP/1.0\r\nConnection: close\r\n\r\n",
-                      path, cfg.host, cfg.port);
+                      "User-Agent: RoboFramePSP/2.0\r\nConnection: close\r\n\r\n",
+                      path, host, port);
     if (sendAll(s, req, rl) != rl) { close(s); setStatus("send failed", 1); return -1; }
 
-    /* Read headers (up to 8 KB), keeping any body bytes that slid in. */
     char hdr[8192];
     int hlen = 0, body_start = -1;
     while (hlen < (int)sizeof(hdr) - 1) {
@@ -513,7 +429,7 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
         return -1;
     }
 
-    *http_status = atoi(hdr + 9); /* "HTTP/1.1 NNN" */
+    *http_status = atoi(hdr + 9);
 
     int content_length = -1;
     char *p;
@@ -527,7 +443,7 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
     }
 
     int cap = content_length > 0 ? content_length : 256 * 1024;
-    if (cap > 8 * 1024 * 1024) { close(s); setStatus("response too large", 1); return -1; }
+    if (cap > 6 * 1024 * 1024) { close(s); setStatus("response too large", 1); return -1; }
     unsigned char *body = malloc(cap);
     if (!body) { close(s); setStatus("out of memory", 1); return -1; }
 
@@ -537,7 +453,7 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
 
     while (content_length < 0 || blen < content_length) {
         if (blen == cap) {
-            if (cap >= 8 * 1024 * 1024) break;
+            if (cap >= 6 * 1024 * 1024) break;
             cap *= 2;
             unsigned char *nb = realloc(body, cap);
             if (!nb) { free(body); close(s); setStatus("out of memory", 1); return -1; }
@@ -559,17 +475,17 @@ static int httpGet(const char *path, unsigned char **body_out, int *len_out,
     return 0;
 }
 
+static int httpGet(const char *path, unsigned char **body_out, int *len_out,
+                   int *http_status, char *ctype, int ctype_len) {
+    return httpGetHost(cfg.host, cfg.port, path, body_out, len_out,
+                       http_status, ctype, ctype_len);
+}
+
 /* ---------------------------------------------------------------- fetcher */
 
-/* MJPEG request shape — the delay baked into playback must match the fps
- * asked of the server. 12 fps / 15 s keeps a clip ~2-4 MB: streamable over
- * 802.11b inside the broker's 15 s readiness window. */
 #define VIDEO_FPS 12
 #define VIDEO_MAX_SEC 15
 
-/* Pick a random post id via /random?json=1. Returns id or -1. Video posts
- * are fine: fetchImage asks for vcodec=mjpeg, which the server honours for
- * every video container it indexes. */
 static long pickPostId(void) {
     char list_q[24] = "";
     if (g_active_list >= 0)
@@ -587,13 +503,15 @@ static long pickPostId(void) {
         free(body);
         return -1;
     }
-    /* {"id":123,"ext":"jpg"} */
     char json[256] = {0};
     memcpy(json, body, blen < 255 ? blen : 255);
     free(body);
-    char *idp = strstr(json, "\"id\":");
-    if (!idp) { setStatus("bad /random json", 1); return -1; }
-    return atol(idp + 5);
+    cJSON *root = cJSON_Parse(json);
+    if (!root) { setStatus("bad /random json", 1); return -1; }
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(root, "id");
+    long val = cJSON_IsNumber(id) ? (long)id->valuedouble : -1;
+    cJSON_Delete(root);
+    return val;
 }
 
 /* ------------------------------------------------------------ gif decode */
@@ -608,8 +526,6 @@ static int gifMemRead(GifFileType *g, GifByteType *out, int n) {
     return n;
 }
 
-/* Composite one GIF raster onto the RGBA canvas, honoring per-frame
- * palette, offset, transparency and interlacing. */
 static void gifBlitFrame(unsigned int *canvas, int cw, int ch,
                          GifFileType *gif, SavedImage *img, int transparent) {
     GifImageDesc *d = &img->ImageDesc;
@@ -641,8 +557,6 @@ static void gifBlitFrame(unsigned int *canvas, int cw, int ch,
     }
 }
 
-/* Decode an animated GIF into slot->anim (packed RGBA frames) and stage
- * frame 0. Frames beyond MAX_ANIM_BYTES are dropped. Returns 0 on success. */
 static int decodeGif(Slot *slot, const unsigned char *buf, int len) {
     GifMem mem = { buf, len, 0 };
     int gerr = 0;
@@ -675,8 +589,6 @@ static int decodeGif(Slot *slot, const unsigned char *buf, int len) {
         setStatus("gif: out of memory", 1);
         return -1;
     }
-    /* Opaque black canvas: we composite over black anyway, and it keeps
-     * every texel opaque for the crossfade blend. */
     for (size_t i = 0; i < frame_bytes / 4; i++) canvas[i] = 0xFF000000u;
 
     for (int i = 0; i < nframes; i++) {
@@ -687,8 +599,6 @@ static int decodeGif(Slot *slot, const unsigned char *buf, int len) {
         memcpy(anim + (size_t)i * frame_bytes, canvas, frame_bytes);
         unsigned int ms = (unsigned int)gcb.DelayTime * 10;
         delays[i] = ms < 20 ? 100 : ms;
-        /* Post-frame disposal. PREVIOUS is approximated as BACKGROUND —
-         * black — rather than keeping a second canvas copy around. */
         if (gcb.DisposalMode == DISPOSE_BACKGROUND ||
             gcb.DisposalMode == DISPOSE_PREVIOUS) {
             GifImageDesc *d = &gif->SavedImages[i].ImageDesc;
@@ -710,14 +620,8 @@ static int decodeGif(Slot *slot, const unsigned char *buf, int len) {
     return 0;
 }
 
-/* Video posts arrive as server-transcoded MJPEG (see imagemirror's
- * vcodec=mjpeg): concatenated JPEGs, each frame ending in EOI with the next
- * frame's SOI immediately adjacent. Splitting on that FFD9FFD8 seam is
- * sturdier than scanning for bare SOIs, which can false-positive inside
- * table segments. Takes ownership of body on success. */
 static int decodeMjpeg(Slot *slot, unsigned char *body, int blen) {
     if (blen > MAX_ANIM_BYTES) { free(body); return -2; }
-
     int cap = 64, n = 1;
     unsigned int *off = malloc(cap * sizeof(unsigned int));
     if (!off) { free(body); return -1; }
@@ -742,8 +646,7 @@ static int decodeMjpeg(Slot *slot, unsigned char *body, int blen) {
                                    &colorspace) < 0 ||
         w <= 0 || h <= 0 || w > BUF_W || h > TEX_H) {
         if (tj) tjDestroy(tj);
-        free(off);
-        free(body);
+        free(off); free(body);
         return -2;
     }
     tjDestroy(tj);
@@ -760,25 +663,16 @@ static int decodeMjpeg(Slot *slot, unsigned char *body, int blen) {
     slot->frame = 0;
     slot->next_frame_tick = 0;
     if (mjpegShowFrame(slot, 0) < 0) {
-        slotFreeAnim(slot); /* frees body + offsets */
+        slotFreeAnim(slot);
         return -2;
     }
     return 0;
 }
 
-/* Fetch + decode one image into slot. Returns 0 on success, -1 on a
- * transport/server error (worth backing off), -2 on unsupported content
- * (re-pick another post immediately). */
 static int fetchImage(Slot *slot, long want_id, int replay) {
     long id = want_id >= 0 ? want_id : pickPostId();
     if (id < 0) return -1;
 
-    /* History replays skip the server-side /history record so browsing
-     * back doesn't spam duplicate entries. The vcodec/fps/vmaxsec params
-     * only bite on video posts — image variants ignore them. `gif=1` keeps
-     * animated posts coming back as GIF (which we decode via giflib): plain
-     * lowmem now serves animated JXL as mp4, which the PSP can't decode, and
-     * we can't tell a post is animated before fetching it. */
     char path[768];
     snprintf(path, sizeof(path),
              "/get?id=%ld&token=%s&width=%d&height=%d&lowmem=%d&gif=1&deviceId=%s"
@@ -788,12 +682,7 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
     unsigned char *body; int blen, status;
     char ctype[64];
     if (httpGet(path, &body, &blen, &status, ctype, sizeof(ctype)) < 0) return -1;
-    if (status == 503) {
-        /* mjpeg transcode unavailable (no ffmpeg on the server) — treat the
-         * post as unsupported rather than an error worth backing off on. */
-        free(body);
-        return -2;
-    }
+    if (status == 503) { free(body); return -2; }
     if (status != 200) {
         char msg[64];
         snprintf(msg, sizeof(msg), "server: HTTP %d on /get", status);
@@ -802,7 +691,7 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
         return -1;
     }
     if (strncasecmp(ctype, "video/x-motion-jpeg", 19) == 0) {
-        int rc = decodeMjpeg(slot, body, blen); /* owns body */
+        int rc = decodeMjpeg(slot, body, blen);
         if (rc == 0) { slot->id = id; setStatus("", 0); }
         return rc;
     }
@@ -813,8 +702,6 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
         return rc;
     }
     if (strncasecmp(ctype, "image/jpeg", 10) != 0) {
-        /* e.g. animated WebP from a server without the GIF lowmem variant —
-         * not an error worth stalling on, just draw a different post */
         free(body);
         return -2;
     }
@@ -824,8 +711,7 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
     int w = 0, h = 0, subsamp = 0, colorspace = 0;
     if (tjDecompressHeader3(tj, body, blen, &w, &h, &subsamp, &colorspace) < 0 ||
         w <= 0 || h <= 0 || w > BUF_W || h > TEX_H) {
-        tjDestroy(tj);
-        free(body);
+        tjDestroy(tj); free(body);
         setStatus("jpeg header rejected", 1);
         return -1;
     }
@@ -837,14 +723,10 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
     free(body);
     if (rc < 0) { setStatus("jpeg decode failed", 1); return -1; }
 
-    /* Blending is on for crossfades, so an undefined alpha byte from the
-     * decoder would render the image invisible — force it opaque. */
     for (int y = 0; y < h; y++) {
         unsigned int *row = slot->pixels + y * BUF_W;
         for (int x = 0; x < w; x++) row[x] |= 0xFF000000;
     }
-
-    /* Textures are read by the GE, not the CPU — flush cached writes. */
     sceKernelDcacheWritebackRange(slot->pixels, BUF_W * TEX_H * 4);
     slot->w = w;
     slot->h = h;
@@ -853,38 +735,87 @@ static int fetchImage(Slot *slot, long want_id, int replay) {
     return 0;
 }
 
-/* Build per-list previews from [["tag","tag"],...] — works on the bare
- * /rpc/tags.json body and on a whole {"action":"tagLists",...} WS frame
- * (strings outside the nested arrays sit at depth 0 and are ignored). */
-static void parseTagLists(const unsigned char *body, int blen) {
-    int depth = 0, list = -1, in_str = 0, esc = 0, plen = 0;
-    for (int i = 0; i < blen; i++) {
-        char c = body[i];
-        if (in_str) {
-            if (esc) { esc = 0; continue; }
-            if (c == '\\') { esc = 1; continue; }
-            if (c == '"') { in_str = 0; continue; }
-            if (list >= 0 && list < LISTS_MAX && plen < 44)
-                g_list_preview[list][plen++] = c;
-            continue;
-        }
-        if (c == '"') {
-            in_str = 1;
-            /* separate tags in the preview with a space */
-            if (list >= 0 && list < LISTS_MAX && plen > 0 && plen < 44)
-                g_list_preview[list][plen++] = ' ';
-        } else if (c == '[') {
-            if (++depth == 2) {
-                list++;
-                plen = 0;
-                if (list < LISTS_MAX) g_list_preview[list][0] = 0;
+static void fetchAlertImage(const char *url) {
+    if (!url || !url[0] || strncmp(url, "http://", 7) != 0) return;
+    const char *p = url + 7;
+    const char *slash = strchr(p, '/');
+    const char *host_end = slash ? slash : p + strlen(p);
+    const char *colon = memchr(p, ':', (size_t)(host_end - p));
+    char host[128] = "", path[256] = "/";
+    int port = 80;
+    if (colon) {
+        int hl = (int)(colon - p);
+        if (hl >= (int)sizeof(host)) hl = sizeof(host) - 1;
+        memcpy(host, p, hl); host[hl] = 0;
+        port = atoi(colon + 1);
+    } else {
+        int hl = (int)(host_end - p);
+        if (hl >= (int)sizeof(host)) hl = sizeof(host) - 1;
+        memcpy(host, p, hl); host[hl] = 0;
+    }
+    if (slash) snprintf(path, sizeof(path), "%s", slash);
+
+    unsigned char *body; int blen, status;
+    char ctype[64];
+    if (httpGetHost(host, port, path, &body, &blen, &status, ctype, sizeof(ctype)) < 0) return;
+    if (status != 200 || strncasecmp(ctype, "image/jpeg", 10) != 0) {
+        free(body);
+        return;
+    }
+    if (!g_alert_img_pixels) {
+        g_alert_img_pixels = memalign(16, BUF_W * TEX_H * 4);
+        if (!g_alert_img_pixels) { free(body); return; }
+    }
+    tjhandle tj = tjInitDecompress();
+    int w = 0, h = 0, subsamp = 0, colorspace = 0;
+    if (tj && tjDecompressHeader3(tj, body, blen, &w, &h, &subsamp, &colorspace) == 0 &&
+        w > 0 && h > 0 && w <= BUF_W && h <= 160) {
+        memset(g_alert_img_pixels, 0, BUF_W * TEX_H * 4);
+        if (tjDecompress2(tj, body, blen, (unsigned char *)g_alert_img_pixels,
+                          w, BUF_W * 4, h, TJPF_RGBA, TJFLAG_FASTDCT) == 0) {
+            for (int y = 0; y < h; y++) {
+                unsigned int *row = g_alert_img_pixels + y * BUF_W;
+                for (int x = 0; x < w; x++) row[x] |= 0xFF000000;
             }
-        } else if (c == ']') {
-            if (depth-- == 2 && list >= 0 && list < LISTS_MAX)
-                g_list_preview[list][plen] = 0;
+            sceKernelDcacheWritebackRange(g_alert_img_pixels, BUF_W * TEX_H * 4);
+            g_alert_img_w = w;
+            g_alert_img_h = h;
         }
     }
-    g_lists_count = list + 1 > LISTS_MAX ? LISTS_MAX : list + 1;
+    if (tj) tjDestroy(tj);
+    free(body);
+}
+
+static void parseTagLists(const char *json_str) {
+    cJSON *root = cJSON_Parse(json_str);
+    if (!root) return;
+    const cJSON *arr = cJSON_IsArray(root) ? root
+                     : cJSON_GetObjectItemCaseSensitive(root, "payload");
+    if (!cJSON_IsArray(arr)) { cJSON_Delete(root); return; }
+
+    int count = 0;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, arr) {
+        if (count >= LISTS_MAX) break;
+        char *dst = g_list_preview[count];
+        dst[0] = 0;
+        if (cJSON_IsString(item) && item->valuestring) {
+            snprintf(dst, 48, "%s", item->valuestring);
+        } else if (cJSON_IsArray(item)) {
+            int pos = 0;
+            const cJSON *tag = NULL;
+            cJSON_ArrayForEach(tag, item) {
+                if (cJSON_IsString(tag) && tag->valuestring && pos < 45) {
+                    if (pos > 0) dst[pos++] = ' ';
+                    int n = snprintf(dst + pos, 48 - pos, "%s", tag->valuestring);
+                    if (n > 0) pos += n;
+                }
+            }
+        }
+        count++;
+    }
+    g_lists_count = count;
+    cJSON_Delete(root);
 }
 
 static void fetchTagLists(void) {
@@ -892,16 +823,24 @@ static void fetchTagLists(void) {
     char path[256];
     snprintf(path, sizeof(path), "/rpc/tags.json?token=%s", cfg.token);
     if (httpGet(path, &body, &blen, &status, NULL, 0) < 0) return;
-    if (status == 200) parseTagLists(body, blen);
+    if (status == 200) {
+        char *s = malloc(blen + 1);
+        if (s) {
+            memcpy(s, body, blen);
+            s[blen] = 0;
+            parseTagLists(s);
+            free(s);
+        }
+    }
     free(body);
 }
 
-/* Run a queued one-shot remote action (save/block/list fetch). */
 static void runAction(void) {
     int act = g_action;
     long id = g_action_id;
     g_action = ACT_NONE;
     if (act == ACT_LISTS) { fetchTagLists(); return; }
+    if (act == ACT_ALERT_IMG) { fetchAlertImage(g_alert_img_url); return; }
     if (id <= 0) return;
 
     char path[256];
@@ -926,73 +865,177 @@ static void runAction(void) {
         setToast("blocked", 0, 2000);
         histPurge(id);
         if (!g_ws_up) {
-            g_req_id = -1;   /* the current post just got blocked — move on */
+            g_req_id = -1;
             g_req_replay = 0;
             g_want_next = 1;
         }
-        /* ws mode: the server drops it from the queue and advances any
-         * channel showing it — a playback frame is already on the way */
     }
 }
 
-/* ------------------------------------------------------------ ws session */
+/* ------------------------------------------------------------ display/ws */
 
-/* Cut panel power (kdisp on CFW) or fall back to a soft black screen,
- * then tell the server: `present` drives the channel park/dark-advance,
- * `reportDisplay` feeds the HA light entity. Runs on the ws thread. */
-static void setDisplayPower(int s, int on, int report) {
+static void applyDisplayPower(int on, int report_ws) {
     if (g_display_on == on) return;
     g_display_on = on;
     if (g_hw_display) kdispSetDisplay(on);
-    if (!report) return;
-    char msg[192];
+    netdbgLog("display: %s (hw=%d)", on ? "ON" : "OFF", g_hw_display);
+    if (!report_ws) return;
+    char msg[224];
     snprintf(msg, sizeof(msg),
-             "{\"action\":\"present\",\"payload\":{\"deviceId\":\"%s\",\"present\":%s}}",
+             "{\"sessionId\":\"" SESSION_ID "\",\"action\":\"present\","
+             "\"payload\":{\"deviceId\":\"%s\",\"present\":%s}}",
              cfg.device_id, on ? "true" : "false");
-    wsSendText(s, msg);
+    wsEnqueue(msg);
     snprintf(msg, sizeof(msg),
-             "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\",\"state\":\"%s\"}}",
-             cfg.device_id, on ? "on" : "off");
-    wsSendText(s, msg);
+             "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\","
+             "\"state\":\"%s\",\"brightness\":%d}}",
+             cfg.device_id, on ? "on" : "off", (int)g_brightness);
+    wsEnqueue(msg);
 }
 
-static void handleWsFrame(int s, const char *json) {
-    char action[32];
-    if (jsonStr(json, "action", action, sizeof(action)) < 0) return;
+static void reportSuppressState(int on) {
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "{\"action\":\"reportSuppress\",\"payload\":{\"deviceId\":\"%s\",\"state\":\"%s\"}}",
+             cfg.device_id, on ? "on" : "off");
+    wsEnqueue(msg);
+}
 
-    if (!strcmp(action, "playback")) {
-        char drv[64] = "";
-        jsonStr(json, "mergeDriver", drv, sizeof(drv));
-        g_we_are_driver = drv[0] && !strcmp(drv, cfg.device_id);
+static void reportVisibility(int visible) {
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "{\"action\":\"visibility\",\"payload\":{\"deviceId\":\"%s\",\"visible\":%s}}",
+             cfg.device_id, visible ? "true" : "false");
+    wsEnqueue(msg);
+}
 
-        const char *cur = strstr(json, "\"current\"");
-        if (!cur) return;
-        long id = jsonLong(cur, "id", 0);
-        if (id <= 0) return;
+static void handleWsFrame(const char *json) {
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return;
 
-        if (id == g_slot[g_front].id || id == g_req_id) return;
-        g_req_id = id;
+    const cJSON *act_j = cJSON_GetObjectItemCaseSensitive(root, "action");
+    if (!cJSON_IsString(act_j) || !act_j->valuestring) {
+        cJSON_Delete(root);
+        return;
+    }
+    const char *action = act_j->valuestring;
+    const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
+
+    if (!strcmp(action, "playback") && cJSON_IsObject(payload)) {
+        const cJSON *drv = cJSON_GetObjectItemCaseSensitive(payload, "mergeDriver");
+        g_we_are_driver = cJSON_IsString(drv) && drv->valuestring &&
+                          !strcmp(drv->valuestring, cfg.device_id);
+        const cJSON *cur = cJSON_GetObjectItemCaseSensitive(payload, "current");
+        const cJSON *id_j = cJSON_IsObject(cur)
+                          ? cJSON_GetObjectItemCaseSensitive(cur, "id") : NULL;
+        long id = cJSON_IsNumber(id_j) ? (long)id_j->valuedouble : 0;
+        if (id > 0 && id != g_slot[g_front].id && id != g_req_id) {
+            g_req_id = id;
+            g_req_replay = 0;
+            g_want_next = 1;
+        }
+    } else if (!strcmp(action, "tagLists")) {
+        parseTagLists(json);
+    } else if (!strcmp(action, "weather")) {
+        if (weatherParseFrame(json) == 0) {
+            netdbgLog("weather: %s %.1f%s (h=%d d=%d)",
+                      g_weather.condition, g_weather.temp, g_weather.temp_unit,
+                      g_weather.hourly_count, g_weather.daily_count);
+        }
+    } else if (!strcmp(action, "displayState") && cJSON_IsObject(payload)) {
+        const cJSON *tgt = cJSON_GetObjectItemCaseSensitive(payload, "target");
+        if (!cJSON_IsString(tgt) || strcmp(tgt->valuestring, cfg.device_id) != 0) goto done;
+        const cJSON *st = cJSON_GetObjectItemCaseSensitive(payload, "state");
+        int on = -1;
+        if (cJSON_IsBool(st)) on = cJSON_IsTrue(st);
+        else if (cJSON_IsString(st) && st->valuestring)
+            on = strcasecmp(st->valuestring, "off") != 0;
+        if (on >= 0) applyDisplayPower(on, 1);
+    } else if (!strcmp(action, "setBrightness") && cJSON_IsObject(payload)) {
+        const cJSON *tgt = cJSON_GetObjectItemCaseSensitive(payload, "target");
+        if (!cJSON_IsString(tgt) || strcmp(tgt->valuestring, cfg.device_id) != 0) goto done;
+        const cJSON *br = cJSON_GetObjectItemCaseSensitive(payload, "brightness");
+        if (cJSON_IsNumber(br)) {
+            int b = (int)br->valuedouble;
+            if (b < 0) b = 0;
+            if (b > 255) b = 255;
+            g_brightness = b;
+            netdbgLog("display: brightness=%d", b);
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                     "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\","
+                     "\"state\":\"%s\",\"brightness\":%d}}",
+                     cfg.device_id, g_display_on ? "on" : "off", b);
+            wsEnqueue(msg);
+        }
+    } else if (!strcmp(action, "setSuppress") && cJSON_IsObject(payload)) {
+        const cJSON *tgt = cJSON_GetObjectItemCaseSensitive(payload, "target");
+        if (!cJSON_IsString(tgt) || strcmp(tgt->valuestring, cfg.device_id) != 0) goto done;
+        const cJSON *st = cJSON_GetObjectItemCaseSensitive(payload, "state");
+        int sup = -1;
+        if (cJSON_IsBool(st)) sup = cJSON_IsTrue(st);
+        else if (cJSON_IsString(st) && st->valuestring)
+            sup = strcasecmp(st->valuestring, "on") == 0;
+        if (sup >= 0) {
+            g_suppressed = sup;
+            netdbgLog("display: suppress=%s", sup ? "on" : "off");
+            if (sup) applyDisplayPower(0, 1);
+            reportSuppressState(sup);
+        }
+    } else if (!strcmp(action, "showText") && cJSON_IsObject(payload)) {
+        const cJSON *txt = cJSON_GetObjectItemCaseSensitive(payload, "text");
+        const cJSON *bg  = cJSON_GetObjectItemCaseSensitive(payload, "bgColorHex");
+        const cJSON *img = cJSON_GetObjectItemCaseSensitive(payload, "imageUrl");
+        if (cJSON_IsString(txt) && txt->valuestring) {
+            snprintf(g_alert_text, sizeof(g_alert_text), "%s", txt->valuestring);
+            g_alert_bg = parseHexColorABGR(cJSON_IsString(bg) ? bg->valuestring : NULL);
+            g_alert_img_w = 0;
+            g_alert_img_h = 0;
+            if (cJSON_IsString(img) && img->valuestring && img->valuestring[0]) {
+                snprintf(g_alert_img_url, sizeof(g_alert_img_url), "%s", img->valuestring);
+                g_action = ACT_ALERT_IMG;
+            } else {
+                g_alert_img_url[0] = 0;
+            }
+            g_alert_active = 1;
+            applyDisplayPower(1, 1); /* alerts bypass suppress */
+            netdbgLog("alert: showText '%s'", g_alert_text);
+        }
+    } else if (!strcmp(action, "dismissText")) {
+        g_alert_active = 0;
+        netdbgLog("alert: dismissText");
+    } else if (!strcmp(action, "playAudio") && cJSON_IsObject(payload)) {
+        const cJSON *url = cJSON_GetObjectItemCaseSensitive(payload, "url");
+        if (cJSON_IsString(url) && url->valuestring && url->valuestring[0]) {
+            audioPlayUrl(url->valuestring);
+        }
+    } else if (!strcmp(action, "stopAudio")) {
+        audioStopUrl();
+        netdbgLog("audio: stopAudio");
+    } else if (!strcmp(action, "searchEmpty") && cJSON_IsObject(payload)) {
+        const cJSON *q = cJSON_GetObjectItemCaseSensitive(payload, "query");
+        char msg[96];
+        snprintf(msg, sizeof(msg), "search empty: %.60s",
+                 (cJSON_IsString(q) && q->valuestring) ? q->valuestring : "");
+        setToast(msg, 1, 4000);
+    } else if (!strcmp(action, "refresh")) {
+        netdbgLog("ws: refresh requested");
+        g_req_id = -1;
         g_req_replay = 0;
         g_want_next = 1;
-    } else if (!strcmp(action, "tagLists")) {
-        parseTagLists((const unsigned char *)json, (int)strlen(json));
-    } else if (!strcmp(action, "displayState")) {
-        char target[64] = "", state[16] = "";
-        jsonStr(json, "target", target, sizeof(target));
-        if (strcmp(target, cfg.device_id) != 0) return;
-        const char *p = jsonFind(json, "state");
-        int on;
-        if (p && (*p == 't' || *p == 'f')) on = *p == 't';
-        else if (jsonStr(json, "state", state, sizeof(state)) == 0)
-            on = strcasecmp(state, "off") != 0;
-        else return;
-        setDisplayPower(s, on, 1);
+    } else if (!strcmp(action, "playVideo") || !strcmp(action, "playScene")) {
+        netdbgLog("ws: %s ignored (not supported on PSP)", action);
+    } else if (!strcmp(action, "stopVideo") || !strcmp(action, "stopScene") ||
+               !strcmp(action, "pong") || !strcmp(action, "update") ||
+               !strcmp(action, "displayDisconnect")) {
+        /* recognized & handled as no-op */
     }
-    /* pong / update / everything else: ignore */
+
+done:
+    cJSON_Delete(root);
 }
 
 static int wsThread(SceSize args, void *argp) {
-    /* net init happens on the fetch thread; wait for it */
     while (g_running && !g_net_ready) sceKernelDelayThread(200 * 1000);
 
     int backoff_s = 2;
@@ -1007,8 +1050,6 @@ static int wsThread(SceSize args, void *argp) {
         }
         backoff_s = 2;
 
-        /* Join the channel. The variant fingerprint must match our /get
-         * parameters so server prefetch converts the right bytes. */
         char cfgmsg[384];
         snprintf(cfgmsg, sizeof(cfgmsg),
                  "{\"sessionId\":\"" SESSION_ID "\",\"action\":\"slideshowConfig\","
@@ -1021,7 +1062,7 @@ static int wsThread(SceSize args, void *argp) {
         g_ws_up = 1;
         setToast("sync: connected", 0, 2000);
 
-        static char rxbuf[24 * 1024];
+        static char rxbuf[32 * 1024];
         u64 last_rx, now, freq = sceRtcGetTickResolution();
         sceRtcGetCurrentTick(&last_rx);
 
@@ -1039,9 +1080,9 @@ static int wsThread(SceSize args, void *argp) {
             sceRtcGetCurrentTick(&now);
             if (n > 0) {
                 last_rx = now;
-                handleWsFrame(s, rxbuf);
+                handleWsFrame(rxbuf);
             } else if ((now - last_rx) / freq > 45) {
-                break; /* no traffic (broker pings every few s) — dead */
+                break;
             }
         }
 drop:
@@ -1063,7 +1104,6 @@ static int fetchThread(SceSize args, void *argp) {
     setStatus("connecting to wifi", 0);
     if ((rc = wifiConnect()) < 0) {
         char err[96];
-        /* 0x80410A0B/0x80410D09-family: WLAN switch is off. */
         snprintf(err, sizeof(err), "wifi connect failed 0x%08X%s", rc,
                  (rc & 0xFFFF0000) == (int)0x80410000 ? " (WLAN switch?)" : "");
         setStatus(err, 1);
@@ -1072,6 +1112,7 @@ static int fetchThread(SceSize args, void *argp) {
 
     union SceNetApctlInfo info;
     if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
+        snprintf(g_local_ip, sizeof(g_local_ip), "%s", info.ip);
         char msg[64];
         snprintf(msg, sizeof(msg), "connected: %s", info.ip);
         setStatus(msg, 0);
@@ -1088,24 +1129,17 @@ static int fetchThread(SceSize args, void *argp) {
         int back = g_front ^ 1;
         long want_id = g_req_id;
         int replay = g_req_replay;
-        int rc = fetchImage(&g_slot[back], want_id, replay);
-        if (rc == 0) {
+        int frc = fetchImage(&g_slot[back], want_id, replay);
+        if (frc == 0) {
             g_incoming_replay = replay;
             g_req_id = -1;
             g_req_replay = 0;
             g_want_next = 0;
             g_incoming = 1;
-        } else if (rc == -2) {
-            /* unsupported content: try another post right away, but don't
-             * hammer a library that's mostly unsupported formats. A replay
-             * of an unsupported id falls back to a fresh random pick. */
+        } else if (frc == -2) {
             g_req_id = -1;
             g_req_replay = 0;
             if (want_id >= 0 && g_ws_up) {
-                /* server-pushed id we can't show (e.g. video the transcoder
-                 * rejected): ack readiness and park on the current image so
-                 * the channel dwells instead of eating the 15 s timeout —
-                 * showing a random substitute would desync from the server */
                 if (g_last_ready_id != want_id) {
                     g_last_ready_id = want_id;
                     char msg[160];
@@ -1124,26 +1158,174 @@ static int fetchThread(SceSize args, void *argp) {
             }
             continue;
         } else {
-            sceKernelDelayThread(5 * 1000 * 1000); /* error → retry in 5 s */
+            sceKernelDelayThread(5 * 1000 * 1000);
         }
         unsupported_streak = 0;
     }
     return 0;
 }
 
+/* ----------------------------------------------------- netdbg commands */
+
+static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
+    if (!strcmp(cmd, "help")) {
+        snprintf(reply, rlen,
+                 "commands:\n"
+                 "  status            - overall kiosk status\n"
+                 "  mem               - free/max heap memory\n"
+                 "  cam               - camera status & thresholds\n"
+                 "  cam thresh <n>    - set pixel diff threshold (4..200)\n"
+                 "  cam pct <n>       - set motion %% threshold (1..100)\n"
+                 "  cam idle <sec>    - set idle sleep timeout\n"
+                 "  cam sim           - simulate motion event\n"
+                 "  display on|off    - toggle display power\n"
+                 "  bright <0..255>   - set software brightness\n"
+                 "  suppress on|off   - toggle wake suppressor\n"
+                 "  next | reshuffle  - advance / reshuffle slideshow\n"
+                 "  text <msg>        - show alert overlay\n"
+                 "  dismiss           - dismiss alert overlay\n"
+                 "  play <url>        - play WAV/MP3 via speaker\n"
+                 "  stop              - stop audio playback\n"
+                 "  alarm list|test|dismiss|add HH:MM\n"
+                 "  weather           - print current weather\n"
+                 "  ui slideshow|weather|alarms\n"
+                 "  put <file> <size> - upload EBOOT.PBP/kdisp.prx/config.txt\n"
+                 "  relaunch | quit\n");
+    } else if (!strcmp(cmd, "status")) {
+        snprintf(reply, rlen,
+                 "ip=%s ws=%d display=%d bright=%d suppress=%d hw_kdisp=%d\n"
+                 "cam=%s active=%d motion=%d (%d%%) frames=%lu\n"
+                 "front_id=%ld ui=%d alert=%d alarm_ringing=%d audio=%d\n",
+                 g_local_ip, g_ws_up, g_display_on, g_brightness, g_suppressed, g_hw_display,
+                 g_cam_status.state, g_cam_status.active, g_cam_status.motion_detected,
+                 g_cam_status.last_motion_pct, g_cam_status.frames,
+                 g_slot[g_front].id, g_ui_mode, g_alert_active,
+                 g_alarms.ringing, audioIsPlayingUrl());
+    } else if (!strcmp(cmd, "mem")) {
+        snprintf(reply, rlen, "free=%d KB  max_block=%d KB\n",
+                 sceKernelTotalFreeMemSize() / 1024,
+                 sceKernelMaxFreeMemSize() / 1024);
+    } else if (!strcmp(cmd, "cam")) {
+        snprintf(reply, rlen,
+                 "state=%s active=%d err=0x%08X frames=%lu pct=%d%% idle=%ds/%ds thresh=%d req=%d%%\n",
+                 g_cam_status.state, g_cam_status.active, g_cam_status.error_code,
+                 g_cam_status.frames, g_cam_status.last_motion_pct,
+                 g_cam_status.sec_since_motion, cfg.cam_idle_sec,
+                 cfg.cam_pixel_thresh, cfg.cam_motion_pct);
+    } else if (!strncmp(cmd, "cam thresh ", 11)) {
+        cfg.cam_pixel_thresh = atoi(cmd + 11);
+        snprintf(reply, rlen, "OK cam_pixel_thresh=%d\n", cfg.cam_pixel_thresh);
+    } else if (!strncmp(cmd, "cam pct ", 8)) {
+        cfg.cam_motion_pct = atoi(cmd + 8);
+        snprintf(reply, rlen, "OK cam_motion_pct=%d\n", cfg.cam_motion_pct);
+    } else if (!strncmp(cmd, "cam idle ", 9)) {
+        cfg.cam_idle_sec = atoi(cmd + 9);
+        snprintf(reply, rlen, "OK cam_idle_sec=%d\n", cfg.cam_idle_sec);
+    } else if (!strcmp(cmd, "cam sim")) {
+        cameraSimulateMotion();
+        snprintf(reply, rlen, "OK simulated motion\n");
+    } else if (!strcmp(cmd, "display on")) {
+        applyDisplayPower(1, 1);
+        snprintf(reply, rlen, "OK display on\n");
+    } else if (!strcmp(cmd, "display off")) {
+        applyDisplayPower(0, 1);
+        snprintf(reply, rlen, "OK display off\n");
+    } else if (!strncmp(cmd, "bright ", 7)) {
+        int b = atoi(cmd + 7);
+        if (b < 0) b = 0;
+        if (b > 255) b = 255;
+        g_brightness = b;
+        snprintf(reply, rlen, "OK brightness=%d\n", b);
+    } else if (!strcmp(cmd, "suppress on")) {
+        g_suppressed = 1; applyDisplayPower(0, 1); reportSuppressState(1);
+        snprintf(reply, rlen, "OK suppress on\n");
+    } else if (!strcmp(cmd, "suppress off")) {
+        g_suppressed = 0; reportSuppressState(0);
+        snprintf(reply, rlen, "OK suppress off\n");
+    } else if (!strcmp(cmd, "next")) {
+        if (g_ws_up) wsEnqueue("{\"sessionId\":\"" SESSION_ID "\",\"action\":\"requestNext\",\"payload\":{}}");
+        else { g_req_id = -1; g_want_next = 1; }
+        snprintf(reply, rlen, "OK next\n");
+    } else if (!strcmp(cmd, "reshuffle")) {
+        if (g_ws_up) wsEnqueue("{\"sessionId\":\"" SESSION_ID "\",\"action\":\"reshuffle\",\"payload\":{}}");
+        snprintf(reply, rlen, "OK reshuffle\n");
+    } else if (!strncmp(cmd, "text ", 5)) {
+        snprintf(g_alert_text, sizeof(g_alert_text), "%s", cmd + 5);
+        g_alert_bg = 0xFF502010u;
+        g_alert_img_w = g_alert_img_h = 0;
+        g_alert_active = 1;
+        applyDisplayPower(1, 1);
+        snprintf(reply, rlen, "OK alert shown\n");
+    } else if (!strcmp(cmd, "dismiss")) {
+        g_alert_active = 0;
+        snprintf(reply, rlen, "OK alert dismissed\n");
+    } else if (!strncmp(cmd, "play ", 5)) {
+        audioPlayUrl(cmd + 5);
+        snprintf(reply, rlen, "OK playing\n");
+    } else if (!strcmp(cmd, "stop")) {
+        audioStopUrl();
+        snprintf(reply, rlen, "OK stopped\n");
+    } else if (!strcmp(cmd, "alarm list")) {
+        int pos = 0;
+        for (int i = 0; i < g_alarms.count && pos < rlen - 64; i++) {
+            char db[16];
+            alarmFormatDays(g_alarms.items[i].days_mask, db, sizeof(db));
+            pos += snprintf(reply + pos, rlen - pos, "#%d %s %02d:%02d %s %s\n",
+                            i, g_alarms.items[i].enabled ? "ON " : "OFF",
+                            g_alarms.items[i].hour, g_alarms.items[i].minute,
+                            db, g_alarms.items[i].label);
+        }
+        if (g_alarms.count == 0) snprintf(reply, rlen, "(no alarms)\n");
+    } else if (!strcmp(cmd, "alarm test")) {
+        ScePspDateTime now;
+        sceRtcGetCurrentClockLocalTime(&now);
+        alarmTriggerTest(&now, "Debug test alarm");
+        audioSetAlarmRinging(1);
+        applyDisplayPower(1, 1);
+        snprintf(reply, rlen, "OK alarm ringing\n");
+    } else if (!strcmp(cmd, "alarm dismiss")) {
+        alarmDismiss();
+        audioSetAlarmRinging(0);
+        snprintf(reply, rlen, "OK alarm dismissed\n");
+    } else if (!strncmp(cmd, "alarm add ", 10)) {
+        int hh = 7, mm = 30;
+        if (sscanf(cmd + 10, "%d:%d", &hh, &mm) == 2 &&
+            hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+            int idx = alarmAddDefault();
+            if (idx >= 0) {
+                g_alarms.items[idx].hour = hh;
+                g_alarms.items[idx].minute = mm;
+                alarmSave();
+                snprintf(reply, rlen, "OK added alarm #%d %02d:%02d\n", idx, hh, mm);
+            } else {
+                snprintf(reply, rlen, "ERR alarm list full\n");
+            }
+        } else {
+            snprintf(reply, rlen, "ERR usage: alarm add HH:MM\n");
+        }
+    } else if (!strcmp(cmd, "weather")) {
+        if (g_weather.valid) {
+            snprintf(reply, rlen, "%s %.1f%s hum=%d%% wind=%.1fm/s h=%d d=%d\n",
+                     g_weather.condition, g_weather.temp, g_weather.temp_unit,
+                     g_weather.humidity, g_weather.wind_ms,
+                     g_weather.hourly_count, g_weather.daily_count);
+        } else {
+            snprintf(reply, rlen, "(no weather data)\n");
+        }
+    } else if (!strcmp(cmd, "ui slideshow")) {
+        g_ui_mode = UI_SLIDESHOW; snprintf(reply, rlen, "OK\n");
+    } else if (!strcmp(cmd, "ui weather")) {
+        g_ui_mode = UI_WEATHER; snprintf(reply, rlen, "OK\n");
+    } else if (!strcmp(cmd, "ui alarms")) {
+        g_ui_mode = UI_ALARMS; snprintf(reply, rlen, "OK\n");
+    } else {
+        snprintf(reply, rlen, "ERR unknown cmd '%s' (try 'help')\n", cmd);
+    }
+}
+
 /* -------------------------------------------------------------- rendering */
 
 static unsigned int __attribute__((aligned(16))) g_list[256 * 1024 / 4];
-
-/* Through-mode sprite vertex, same layout as the SDK blit sample:
- * 16-bit texel UVs + 16-bit screen coords, color at a 4-byte offset. */
-typedef struct {
-    short u, v;
-    unsigned int color;
-    short x, y, z;
-} Vertex;
-
-#define VFMT (GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D)
 
 static void guInit(void) {
     sceGuInit();
@@ -1172,8 +1354,6 @@ static void guInit(void) {
     sceGuDisplay(GU_TRUE);
 }
 
-/* Draw a slot's image centered, tinted with `alpha` (0..255). Split into
- * 32 px vertical strips — the GE's texture cache renders wide quads slowly. */
 static void drawSlot(const Slot *s, int alpha) {
     if (!s->w || !s->h || alpha <= 0) return;
     int x0 = (SCR_W - s->w) / 2;
@@ -1186,50 +1366,39 @@ static void drawSlot(const Slot *s, int alpha) {
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
-    sceGuTexScale(1.0f, 1.0f);   /* intraFont leaves its own scale behind */
+    sceGuTexScale(1.0f, 1.0f);
     sceGuTexOffset(0.0f, 0.0f);
-    sceGuTexFlush();             /* GE texture cache won't see new texels otherwise */
+    sceGuTexFlush();
 
     const int STRIP = 32;
     int nstrips = (s->w + STRIP - 1) / STRIP;
-    Vertex *v = sceGuGetMemory(nstrips * 2 * sizeof(Vertex));
+    UiVertex *v = sceGuGetMemory(nstrips * 2 * sizeof(UiVertex));
     int i = 0;
     for (int sx = 0; sx < s->w; sx += STRIP) {
         int sw = s->w - sx < STRIP ? s->w - sx : STRIP;
-        v[i].u = sx;          v[i].v = 0;
+        v[i].u = sx;           v[i].v = 0;
         v[i].color = color;
-        v[i].x = x0 + sx;     v[i].y = y0;        v[i].z = 0;
+        v[i].x = x0 + sx;      v[i].y = y0;        v[i].z = 0;
         i++;
-        v[i].u = sx + sw;     v[i].v = s->h;
+        v[i].u = sx + sw;      v[i].v = s->h;
         v[i].color = color;
         v[i].x = x0 + sx + sw; v[i].y = y0 + s->h; v[i].z = 0;
         i++;
     }
-    sceKernelDcacheWritebackRange(v, i * sizeof(Vertex));
-    sceGuDrawArray(GU_SPRITES, VFMT, i, 0, v);
+    sceKernelDcacheWritebackRange(v, i * sizeof(UiVertex));
+    sceGuDrawArray(GU_SPRITES, UI_VFMT, i, 0, v);
 }
-
-/* Untextured translucent rectangle (text backdrops). Depth test must be
- * re-disabled here: intraFontPrint force-enables it on exit, so any rect
- * drawn after a text print would otherwise be culled. */
-static void drawRect(int x0, int y0, int x1, int y1, unsigned int color) {
-    sceGuDisable(GU_DEPTH_TEST);
-    sceGuDisable(GU_TEXTURE_2D);
-    Vertex *v = sceGuGetMemory(2 * sizeof(Vertex));
-    v[0] = (Vertex){ 0, 0, color, (short)x0, (short)y0, 0 };
-    v[1] = (Vertex){ 0, 0, color, (short)x1, (short)y1, 0 };
-    sceKernelDcacheWritebackRange(v, 2 * sizeof(Vertex));
-    sceGuDrawArray(GU_SPRITES, VFMT, 2, 0, v);
-    sceGuEnable(GU_TEXTURE_2D);
-}
-
 
 /* ------------------------------------------------------------------- main */
 
 int main(void) {
     setupCallbacks();
     configLoad();
-    scePowerSetClockFrequency(222, 222, 111); /* photo frame: run cool */
+    alarmLoad();
+    netdbgInit(cfg.debug_port, handleDebugCmd);
+    netdbgLog("RoboFramePSP v2.0 starting (device=%s debug=%d cam=%d)",
+              cfg.device_id, cfg.debug_port, cfg.cam_enabled);
+    scePowerSetClockFrequency(222, 222, 111);
 
     for (int i = 0; i < 2; i++) {
         g_slot[i].pixels = memalign(16, BUF_W * TEX_H * 4);
@@ -1241,17 +1410,11 @@ int main(void) {
     guInit();
     intraFontInit();
     intraFont *font = intraFontLoad("flash0:/font/ltn0.pgf", 0);
-    /* PPSSPP's VFS rejects intraFont's open flags on flash0 — fall back to
-     * a copy shipped next to the EBOOT (real hardware always has flash0). */
     if (!font) font = intraFontLoad("ltn0.pgf", 0);
 
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    /* Net module loading happens HERE, on the main thread, before kdisp
-     * and before any worker thread exists: on real firmware
-     * sceUtilityLoadNetModule is picky about the calling context (PPSSPP
-     * HLEs it and doesn't care — this only ever failed on hardware). */
     setStatus("loading net modules", 0);
     const char *step = "?";
     int net_ok = 0;
@@ -1266,8 +1429,6 @@ int main(void) {
         net_ok = 1;
     }
 
-    /* Kernel display-power helper: only loads on CFW; everywhere else we
-     * soft-blank. Loaded before threads so g_hw_display is settled. */
     SceUID kmod = sceKernelLoadModule("kdisp.prx", 0, NULL);
     if (kmod >= 0) {
         int st;
@@ -1276,43 +1437,69 @@ int main(void) {
     }
     setToast(!g_hw_display          ? "display: soft blank (no kdisp)"
              : kdispHasLcdPower()   ? "display: backlight control"
-                                    : "display: engine only", 0, 5000);
+                                    : "display: engine only", 0, 4000);
+
+    /* Always start audio (offline alarms work even without WiFi). */
+    audioStart(&g_running);
 
     if (!cfg.host[0]) {
         setStatus("config.txt missing host= — see README", 1);
     } else if (net_ok) {
-        /* 128 KB stack: decode buffers live on the heap; the real net
-         * modules now occupy part of the free region this stack comes
-         * from, and 256 KB stopped fitting on hardware. */
         SceUID thid = sceKernelCreateThread("fetch", fetchThread, 0x25,
                                             0x20000, PSP_THREAD_ATTR_USER, 0);
-        if (thid >= 0) {
-            sceKernelStartThread(thid, 0, 0);
-        } else {
-            char err[96];
-            snprintf(err, sizeof(err),
-                     "fetch thread failed 0x%08X (free %dK max %dK)", thid,
-                     sceKernelTotalFreeMemSize() / 1024,
-                     sceKernelMaxFreeMemSize() / 1024);
-            setStatus(err, 1);
-        }
+        if (thid >= 0) sceKernelStartThread(thid, 0, 0);
         SceUID wsid = sceKernelCreateThread("ws", wsThread, 0x26,
                                             0x10000, PSP_THREAD_ATTR_USER, 0);
         if (wsid >= 0) sceKernelStartThread(wsid, 0, 0);
+        netdbgStart(&g_running, &g_net_ready);
     }
+
+    /* Start Go!Cam motion detection thread (gracefully no-ops if absent). */
+    cameraStart(&g_running);
 
     u64 dwell_start = 0, tick_freq = sceRtcGetTickResolution();
     sceRtcGetCurrentTick(&dwell_start);
-    int fade_frames = cfg.fade_ms / 17;  /* ~60 Hz */
+    int fade_frames = cfg.fade_ms / 17;
     if (fade_frames < 1) fade_frames = 1;
-    int fade_step = -1;                  /* -1 idle, else 0..fade_frames */
+    int fade_step = -1;
     int paused = 0;
     unsigned int prev_buttons = 0;
     int power_tick = 0;
-    int list_mode = 0, list_sel = -1;
+    int frame_count = 0;
+    int list_sel = -1;
     long block_arm_id = 0;
+    int last_alarm_sec = -1;
 
-    while (g_running) {
+    while (g_running && !netdbgShouldRelaunch()) {
+        frame_count++;
+        ScePspDateTime rtc_now;
+        sceRtcGetCurrentClockLocalTime(&rtc_now);
+
+        /* --- alarm check (once per second) --- */
+        if (rtc_now.second != last_alarm_sec) {
+            last_alarm_sec = rtc_now.second;
+            if (alarmTick(&rtc_now)) {
+                audioSetAlarmRinging(1);
+                applyDisplayPower(1, 1); /* bypass suppress & motion sleep */
+            }
+        }
+
+        /* --- camera motion gating --- */
+        int cam_want = cameraWantDisplayOn();
+        if (cam_want >= 0) {
+            if (cam_want != g_last_cam_vis) {
+                g_last_cam_vis = cam_want;
+                if (g_ws_up) reportVisibility(cam_want);
+            }
+            if (!g_alarms.ringing && !g_alert_active) {
+                if (cam_want == 1 && !g_display_on && !g_suppressed) {
+                    applyDisplayPower(1, 1);
+                } else if (cam_want == 0 && g_display_on) {
+                    applyDisplayPower(0, 1);
+                }
+            }
+        }
+
         /* --- input --- */
         SceCtrlData pad;
         sceCtrlPeekBufferPositive(&pad, 1);
@@ -1320,9 +1507,25 @@ int main(void) {
         prev_buttons = pad.Buttons;
         int idle = fade_step < 0 && !g_want_next && !g_incoming;
 
-        if (list_mode) {
-            /* Tag-list picker: UP/DOWN cycle (auto → 0..n-1), X apply,
-             * O or TRIANGLE cancel. */
+        if (g_alarms.ringing) {
+            if (pressed & PSP_CTRL_CROSS) {
+                alarmSnooze(cfg.alarm_snooze_min, &rtc_now);
+                audioSetAlarmRinging(0);
+                setToast("alarm snoozed", 0, 2500);
+            } else if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
+                alarmDismiss();
+                audioSetAlarmRinging(0);
+                setToast("alarm dismissed", 0, 2000);
+            }
+        } else if (g_alert_active) {
+            if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) {
+                g_alert_active = 0;
+            }
+        } else if (pressed && !g_display_on) {
+            /* Any button wakes the screen when off. */
+            cameraSimulateMotion();
+            applyDisplayPower(1, 1);
+        } else if (g_ui_mode == UI_TAGLISTS) {
             int n = g_lists_count;
             if (n > 0 && (pressed & PSP_CTRL_UP))
                 list_sel = list_sel >= n - 1 ? -1 : list_sel + 1;
@@ -1330,11 +1533,9 @@ int main(void) {
                 list_sel = list_sel <= -1 ? n - 1 : list_sel - 1;
             if (pressed & PSP_CTRL_CROSS) {
                 g_active_list = list_sel;
-                list_mode = 0;
+                g_ui_mode = UI_SLIDESHOW;
                 char msg[96];
                 if (g_ws_up && list_sel >= 0) {
-                    /* server-side: per-channel selection, next playback
-                     * frame arrives against the new list */
                     snprintf(msg, sizeof(msg),
                              "{\"sessionId\":\"" SESSION_ID "\","
                              "\"action\":\"setTagList\","
@@ -1342,28 +1543,80 @@ int main(void) {
                     wsEnqueue(msg);
                     setToast("list sent to server", 0, 2000);
                 } else {
-                    if (list_sel < 0) snprintf(msg, sizeof(msg), "list: auto");
-                    else snprintf(msg, sizeof(msg), "list %d selected", list_sel);
+                    snprintf(msg, sizeof(msg), list_sel < 0 ? "list: auto" : "list %d selected", list_sel);
                     setToast(msg, 0, 2000);
                     if (idle) { g_req_id = -1; g_req_replay = 0; g_want_next = 1; }
                 }
             }
-            if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) list_mode = 0;
+            if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) g_ui_mode = UI_SLIDESHOW;
+        } else if (g_ui_mode == UI_WEATHER) {
+            if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) g_weather_tab ^= 1;
+            if (pressed & PSP_CTRL_LTRIGGER) g_ui_mode = UI_ALARMS;
+            if (pressed & (PSP_CTRL_RTRIGGER | PSP_CTRL_CIRCLE)) g_ui_mode = UI_SLIDESHOW;
+        } else if (g_ui_mode == UI_ALARMS) {
+            if (g_alarm_edit == 0) {
+                if (g_alarms.count > 0) {
+                    if (pressed & PSP_CTRL_UP) g_alarm_sel = (g_alarm_sel + g_alarms.count - 1) % g_alarms.count;
+                    if (pressed & PSP_CTRL_DOWN) g_alarm_sel = (g_alarm_sel + 1) % g_alarms.count;
+                    if (pressed & PSP_CTRL_START) {
+                        g_alarms.items[g_alarm_sel].enabled ^= 1;
+                        alarmSave();
+                    }
+                    if (pressed & PSP_CTRL_CROSS) g_alarm_edit = 1;
+                    if (pressed & PSP_CTRL_SQUARE) {
+                        alarmDelete(g_alarm_sel);
+                        if (g_alarm_sel >= g_alarms.count && g_alarms.count > 0)
+                            g_alarm_sel = g_alarms.count - 1;
+                    }
+                }
+                if (pressed & PSP_CTRL_TRIANGLE) {
+                    int ni = alarmAddDefault();
+                    if (ni >= 0) { g_alarm_sel = ni; g_alarm_edit = 1; }
+                }
+                if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
+                if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_CIRCLE)) g_ui_mode = UI_SLIDESHOW;
+            } else {
+                AlarmEntry *a = &g_alarms.items[g_alarm_sel];
+                if (pressed & PSP_CTRL_LEFT) g_alarm_edit = g_alarm_edit <= 1 ? 3 : g_alarm_edit - 1;
+                if (pressed & PSP_CTRL_RIGHT) g_alarm_edit = g_alarm_edit >= 3 ? 1 : g_alarm_edit + 1;
+                if (pressed & PSP_CTRL_UP) {
+                    if (g_alarm_edit == 1) a->hour = (a->hour + 1) % 24;
+                    else if (g_alarm_edit == 2) a->minute = (a->minute + 1) % 60;
+                    else a->days_mask = alarmNextDaysPreset(a->days_mask);
+                }
+                if (pressed & PSP_CTRL_DOWN) {
+                    if (g_alarm_edit == 1) a->hour = (a->hour + 23) % 24;
+                    else if (g_alarm_edit == 2) a->minute = (a->minute + 59) % 60;
+                    else a->days_mask = alarmNextDaysPreset(a->days_mask);
+                }
+                if (pressed & PSP_CTRL_CROSS) {
+                    alarmSave();
+                    g_alarm_edit = g_alarm_edit >= 3 ? 0 : g_alarm_edit + 1;
+                }
+                if (pressed & PSP_CTRL_CIRCLE) {
+                    alarmSave();
+                    g_alarm_edit = 0;
+                }
+            }
         } else {
+            /* Slideshow mode controls. */
+            if (pressed & PSP_CTRL_RTRIGGER) g_ui_mode = UI_WEATHER;
+            if (pressed & PSP_CTRL_LTRIGGER) {
+                g_ui_mode = UI_ALARMS;
+                g_alarm_edit = 0;
+                if (g_alarm_sel >= g_alarms.count) g_alarm_sel = 0;
+            }
             if ((pressed & PSP_CTRL_RIGHT) && idle) {
-                if (g_hist_pos < g_hist_len - 1) { /* forward through history */
+                if (g_hist_pos < g_hist_len - 1) {
                     g_hist_pos++;
                     g_req_id = g_hist[g_hist_pos];
                     g_req_replay = 1;
                     g_want_next = 1;
                 } else if (g_ws_up) {
-                    /* server advances the channel; playback frame follows */
                     wsEnqueue("{\"sessionId\":\"" SESSION_ID "\","
                               "\"action\":\"requestNext\",\"payload\":{}}");
                 } else {
-                    g_req_id = -1;
-                    g_req_replay = 0;
-                    g_want_next = 1;
+                    g_req_id = -1; g_req_replay = 0; g_want_next = 1;
                 }
             }
             if ((pressed & PSP_CTRL_LEFT) && idle) {
@@ -1376,14 +1629,11 @@ int main(void) {
                     setToast("start of history", 0, 1500);
                 }
             }
-            if ((pressed & PSP_CTRL_CROSS) && g_have_image &&
-                g_action == ACT_NONE) {
+            if ((pressed & PSP_CTRL_CROSS) && g_have_image && g_action == ACT_NONE) {
                 g_action_id = g_slot[g_front].id;
                 g_action = ACT_SAVE;
             }
-            if ((pressed & PSP_CTRL_CIRCLE) && g_have_image &&
-                g_action == ACT_NONE) {
-                /* blocking is persistent — require a second press */
+            if ((pressed & PSP_CTRL_CIRCLE) && g_have_image && g_action == ACT_NONE) {
                 if (block_arm_id == g_slot[g_front].id) {
                     g_action_id = g_slot[g_front].id;
                     g_action = ACT_BLOCK;
@@ -1394,10 +1644,9 @@ int main(void) {
                 }
             }
             if (pressed & PSP_CTRL_TRIANGLE) {
-                list_mode = 1;
+                g_ui_mode = UI_TAGLISTS;
                 list_sel = g_active_list;
-                if (g_lists_count < 0 && g_action == ACT_NONE)
-                    g_action = ACT_LISTS;
+                if (g_lists_count < 0 && g_action == ACT_NONE) g_action = ACT_LISTS;
             }
             if (pressed & PSP_CTRL_SQUARE) {
                 if (g_ws_up) {
@@ -1415,25 +1664,24 @@ int main(void) {
                 }
             }
             if (pressed & PSP_CTRL_START) paused = !paused;
-            if (pressed & PSP_CTRL_SELECT) cfg.clock_on = !cfg.clock_on;
+            if (pressed & PSP_CTRL_SELECT) {
+                cfg.clock_on = !cfg.clock_on;
+                cfg.weather_on = cfg.clock_on;
+            }
         }
 
-        /* --- dwell timer (standalone mode only — the server drives the
-         * cadence through playback frames while the WS session is up) --- */
+        /* --- dwell timer (standalone mode) --- */
         u64 now;
         sceRtcGetCurrentTick(&now);
-        if (!g_ws_up && g_display_on &&
-            !paused && g_have_image && !g_want_next && !g_incoming &&
-            fade_step < 0 &&
+        if (!g_ws_up && g_display_on && !paused && g_have_image &&
+            !g_want_next && !g_incoming && fade_step < 0 &&
             (now - dwell_start) / tick_freq >= (u64)cfg.dwell_sec)
             g_want_next = 1;
 
-        /* --- take incoming image, start crossfade --- */
-        if (g_incoming && fade_step < 0) {
-            fade_step = g_have_image ? 0 : fade_frames; /* first image: cut */
-        }
+        if (g_incoming && fade_step < 0)
+            fade_step = g_have_image ? 0 : fade_frames;
 
-        /* --- advance GIF/MJPEG animation on the visible slot --- */
+        /* --- advance GIF/MJPEG animation --- */
         Slot *front = &g_slot[g_front];
         if (g_display_on && (front->anim || front->mjpeg) &&
             front->nframes > 1 && fade_step < 0) {
@@ -1451,9 +1699,6 @@ int main(void) {
             }
         }
 
-        /* Video decode is a per-frame JPEG decompress — run the CPU at full
-         * clock while a video is front, drop back to the cool photo-frame
-         * clock otherwise. */
         {
             static int fast_clock = 0;
             int want_fast = front->mjpeg != NULL;
@@ -1468,105 +1713,84 @@ int main(void) {
 
         /* --- draw --- */
         sceGuStart(GU_DIRECT, g_list);
-        /* intraFontPrint force-enables the depth test on exit; our depth
-         * buffer is never cleared, so anything drawn with it on is culled. */
         sceGuDisable(GU_DEPTH_TEST);
         sceGuClearColor(0xFF000000);
         sceGuClear(GU_COLOR_BUFFER_BIT);
 
         if (!g_display_on) {
-            /* panel off (hw-dark on CFW, soft-black elsewhere): keep the
-             * loop alive for WS/input, draw nothing */
-        } else if (fade_step >= 0) {
-            /* True crossfade: old fades out while new fades in, so an old
-             * image wider than its successor doesn't linger at the edges
-             * and pop out when the fade ends. */
-            int a = fade_step * 255 / fade_frames;
-            drawSlot(&g_slot[g_front], 255 - a);
-            drawSlot(&g_slot[g_front ^ 1], a);
-            if (fade_step++ >= fade_frames) {
-                g_front ^= 1;
-                g_incoming = 0;
-                g_want_next = 0; /* drop any re-arm that raced the fade */
-                g_have_image = 1;
-                fade_step = -1;
-                g_slot[g_front].next_frame_tick = 0;
-                if (!g_incoming_replay) {
-                    histAppend(g_slot[g_front].id);
-                    /* server-driven mode: confirm the transition so the
-                     * channel's dwell starts (readiness barrier) */
-                    if (g_ws_up && g_last_ready_id != g_slot[g_front].id) {
-                        g_last_ready_id = g_slot[g_front].id;
-                        char msg[160];
-                        snprintf(msg, sizeof(msg),
-                                 "{\"sessionId\":\"" SESSION_ID "\","
-                                 "\"action\":\"imageReady\","
-                                 "\"payload\":{\"id\":%ld}}",
-                                 g_slot[g_front].id);
-                        wsEnqueue(msg);
+            /* panel off */
+        } else if (g_alarms.ringing) {
+            uiDrawAlarmRinging(font, frame_count, cfg.alarm_snooze_min);
+        } else if (g_alert_active) {
+            uiDrawAlertOverlay(font, g_alert_text, g_alert_bg,
+                               g_alert_img_pixels, g_alert_img_w, g_alert_img_h);
+        } else {
+            if (fade_step >= 0) {
+                int a = fade_step * 255 / fade_frames;
+                drawSlot(&g_slot[g_front], 255 - a);
+                drawSlot(&g_slot[g_front ^ 1], a);
+                if (fade_step++ >= fade_frames) {
+                    g_front ^= 1;
+                    g_incoming = 0;
+                    g_want_next = 0;
+                    g_have_image = 1;
+                    fade_step = -1;
+                    g_slot[g_front].next_frame_tick = 0;
+                    if (!g_incoming_replay) {
+                        histAppend(g_slot[g_front].id);
+                        if (g_ws_up && g_last_ready_id != g_slot[g_front].id) {
+                            g_last_ready_id = g_slot[g_front].id;
+                            char msg[160];
+                            snprintf(msg, sizeof(msg),
+                                     "{\"sessionId\":\"" SESSION_ID "\","
+                                     "\"action\":\"imageReady\","
+                                     "\"payload\":{\"id\":%ld}}",
+                                     g_slot[g_front].id);
+                            wsEnqueue(msg);
+                        }
+                    }
+                    g_incoming_replay = 0;
+                    block_arm_id = 0;
+                    sceRtcGetCurrentTick(&dwell_start);
+                }
+            } else {
+                drawSlot(&g_slot[g_front], 255);
+            }
+
+            if (g_status[0] && g_status_until && now >= g_status_until) {
+                g_status[0] = 0;
+                g_status_until = 0;
+            }
+
+            if (g_ui_mode == UI_WEATHER) {
+                uiDrawWeatherOverlay(font, g_weather_tab);
+            } else if (g_ui_mode == UI_ALARMS) {
+                uiDrawAlarmOverlay(font, g_alarm_sel, g_alarm_edit);
+            } else if (g_ui_mode == UI_TAGLISTS) {
+                uiDrawTagListOverlay(font, g_lists_count, list_sel,
+                                     (list_sel >= 0 && list_sel < LISTS_MAX)
+                                         ? g_list_preview[list_sel] : NULL);
+            } else {
+                uiDrawHud(font, cfg.clock_on, cfg.clock_size, cfg.weather_on);
+                if (font && (g_status[0] || paused)) {
+                    intraFontActivate(font);
+                    intraFontSetStyle(font, 0.78f,
+                                      g_status_is_error ? 0xFF5555FF : 0xFFFFFFFF,
+                                      0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
+                    if (g_status[0]) {
+                        intraFontPrint(font, 8, cfg.weather_on && g_weather.valid ? 50 : 18, g_status);
+                        if (paused) intraFontPrint(font, 8, cfg.weather_on && g_weather.valid ? 66 : 34, "paused");
+                    } else if (paused) {
+                        intraFontPrint(font, 8, cfg.weather_on && g_weather.valid ? 50 : 18, "paused");
                     }
                 }
-                g_incoming_replay = 0;
-                block_arm_id = 0; /* image changed — disarm block confirm */
-                sceRtcGetCurrentTick(&dwell_start);
             }
-        } else {
-            drawSlot(&g_slot[g_front], 255);
         }
 
-        /* expire toasts */
-        if (g_status[0] && g_status_until && now >= g_status_until) {
-            g_status[0] = 0;
-            g_status_until = 0;
-        }
-
-        if (font && g_display_on) {
-            intraFontActivate(font);
-            if (list_mode) {
-                drawRect(40, 96, SCR_W - 40, 176, 0xC0000000);
-                char line[96];
-                if (g_lists_count < 0) {
-                    snprintf(line, sizeof(line), "Tag list: loading...");
-                } else if (list_sel < 0) {
-                    snprintf(line, sizeof(line), "Tag list: auto (server default)");
-                } else {
-                    snprintf(line, sizeof(line), "Tag list %d of %d: %.44s",
-                             list_sel, g_lists_count - 1,
-                             g_list_preview[list_sel][0]
-                                 ? g_list_preview[list_sel] : "(empty)");
-                }
-                intraFontSetStyle(font, 0.9f, 0xFFFFFFFF, 0xFF000000,
-                                  0.0f, INTRAFONT_ALIGN_CENTER);
-                intraFontPrint(font, SCR_W / 2, 124, line);
-                intraFontSetStyle(font, 0.7f, 0xDDCCCCCC, 0xFF000000,
-                                  0.0f, INTRAFONT_ALIGN_CENTER);
-                intraFontPrint(font, SCR_W / 2, 156,
-                               "UP/DOWN change   X apply   O cancel");
-            }
-            if (cfg.clock_on) {
-                ScePspDateTime t;
-                sceRtcGetCurrentClockLocalTime(&t);
-                char clk[8];
-                snprintf(clk, sizeof(clk), "%02d:%02d", t.hour, t.minute);
-                intraFontSetStyle(font, cfg.clock_size, 0xDDFFFFFF, 0xFF000000,
-                                  0.0f, INTRAFONT_ALIGN_RIGHT);
-                int tw = (int)intraFontMeasureText(font, clk);
-                int th = (int)(16.0f * cfg.clock_size);
-                drawRect(SCR_W - 8 - tw - 6, SCR_H - 10 - th - 2,
-                         SCR_W - 8 + 6, SCR_H - 10 + 6, 0x90000000);
-                intraFontPrint(font, SCR_W - 8, SCR_H - 10, clk);
-            }
-            if (g_status[0]) {
-                intraFontSetStyle(font, 0.8f,
-                                  g_status_is_error ? 0xFF5555FF : 0xFFFFFFFF,
-                                  0xFF000000, 0.0f, INTRAFONT_ALIGN_LEFT);
-                intraFontPrint(font, 8, 18, g_status);
-                if (paused) intraFontPrint(font, 8, 34, "paused");
-            } else if (paused) {
-                intraFontSetStyle(font, 0.8f, 0xFFFFFFFF, 0xFF000000,
-                                  0.0f, INTRAFONT_ALIGN_LEFT);
-                intraFontPrint(font, 8, 18, "paused");
-            }
+        /* Software brightness dimming overlay (works everywhere). */
+        if (g_display_on && g_brightness < 255) {
+            unsigned int dim_a = (unsigned int)(255 - g_brightness);
+            uiDrawRect(0, 0, SCR_W, SCR_H, dim_a << 24);
         }
 
         sceGuFinish();
@@ -1575,11 +1799,16 @@ int main(void) {
         sceGuSwapBuffers();
     }
 
+    int relaunch = netdbgShouldRelaunch();
+    audioSetAlarmRinging(0);
+    audioStopUrl();
     if (font) intraFontUnload(font);
     intraFontShutdown();
-    /* Never hand a powered-off LCD back to the XMB. */
     if (g_hw_display && !g_display_on) kdispSetDisplay(1);
     sceGuTerm();
+    if (relaunch) {
+        sceKernelLoadExec("ms0:/PSP/GAME/pspkiosk/EBOOT.PBP", NULL);
+    }
     sceKernelExitGame();
     return 0;
 }

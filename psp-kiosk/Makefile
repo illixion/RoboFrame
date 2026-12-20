@@ -1,5 +1,5 @@
 TARGET = pspkiosk
-OBJS = main.o ws.o kdisp_stub.o
+OBJS = main.o ws.o config.o netdbg.o weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall
@@ -10,8 +10,9 @@ LIBDIR =
 LDFLAGS =
 # build.mak appends -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpspnet
 # -lpspnet_apctl after this list; repeating them here breaks stub ordering.
-LIBS = -lintrafont -lturbojpeg -lgif -lpspgu -lpspgum -lpsprtc -lpsppower \
-       -lpsputility -lm
+LIBS = -lintrafont -lturbojpeg -lgif -lmpg123 -lcjson \
+       -lpspgu -lpspgum -lpsprtc -lpsppower -lpspaudio \
+       -lpspusb -lpspusbcam -lpsputility -lm
 
 EXTRA_TARGETS = EBOOT.PBP kdisp.prx
 PSP_EBOOT_TITLE = RoboFrame PSP Kiosk

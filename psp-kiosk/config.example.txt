@@ -25,5 +25,24 @@ extra_query=
 clock=1
 clock_size=1.4
 
+# 1 = compact weather badge top-left on slideshow.
+weather=1
+
 # 1 = ask the server for lower JPEG quality (smaller downloads over 802.11b).
 lowmem=1
+
+# TCP network debug console port (connect via `nc <psp-ip> 9999`; 0 disables).
+debug_port=9999
+
+# Go!Cam (PSP-300/450) motion detection to wake/sleep the LCD.
+cam_enabled=1
+cam_pixel_thresh=24
+cam_motion_pct=3
+cam_idle_sec=60
+
+# Alarm clock defaults (persisted alarms live in alarms.cfg).
+alarm_snooze_min=9
+alarm_volume=90
+
+# Speaker volume (0..100) for network playAudio clips.
+audio_volume=85

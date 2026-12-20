@@ -29,13 +29,59 @@ until the next advance.
 | --- | --- |
 | D-pad right | next image (steps forward through history first) |
 | D-pad left | previous image (local history, up to 64 back) |
-| X | save the current post (`/save`) |
-| O | block the current post (`/block`) — press twice to confirm; advances and drops it from history |
+| R | Weather Forecast overlay (LEFT/RIGHT: Hourly/Daily, L: Alarms, R/O: close) |
+| L | Alarm Manager (UP/DN: select, X: edit, START: on/off, TRIANGLE: add, SQUARE: delete, L/O: close) |
+| X | save the current post (`/save`) — or **Snooze** when an alarm is ringing |
+| O | block the current post (`/block`) — press twice to confirm — or **Dismiss** when an alarm is ringing / alert shown |
 | TRIANGLE | tag-list picker (UP/DOWN cycle incl. auto, X apply, O cancel) — feeds `/random?list=N` |
 | SQUARE | claim/release displaySync (drive every frame in the house) |
-| START | pause/resume the dwell timer (standalone mode) |
-| SELECT | toggle the clock overlay |
+| START | pause/resume the dwell timer (standalone mode) — or **Dismiss** when an alarm is ringing |
+| SELECT | toggle the clock + weather HUD overlay |
 | HOME | exit |
+
+## Network Debug Console (`netdbg`)
+
+Since the PSP Go!Cam occupies the same Mini-USB port used for USB file
+transfers, `psp-kiosk` listens on TCP port `debug_port` (default `9999`;
+set `debug_port=0` to disable):
+
+```sh
+nc <psp-ip> 9999
+```
+
+On connect it replays the recent log ring buffer and streams live logs.
+Useful commands: `status`, `mem`, `cam`, `cam thresh <n>`, `cam pct <n>`,
+`cam idle <sec>`, `cam sim`, `display on|off`, `bright <0..255>`,
+`suppress on|off`, `next`, `reshuffle`, `text <msg>`, `dismiss`,
+`play <url>`, `stop`, `alarm list|test|dismiss|add HH:MM`, `weather`,
+`ui slideshow|weather|alarms`, `relaunch`.
+
+You can also push updated binaries or configs over WiFi without unplugging
+the camera:
+
+```sh
+python3 scripts/upload.py <psp-ip> EBOOT.PBP --relaunch
+```
+
+## Camera Motion Detection, Weather, Alarms & Speaker Audio
+
+- **Go!Cam motion wake/sleep**: `camera.c` loads `USB_ACC` + `USB_CAM` and
+  captures 160×120 JPEG frames at 3.75 fps, decodes luma via `turbojpeg`,
+  and wakes/sleeps the LCD (via `kdisp.prx` on CFW) based on
+  `cam_pixel_thresh`, `cam_motion_pct`, and `cam_idle_sec`. Gracefully
+  no-ops when no camera is attached.
+- **Weather Forecast**: parses the server's `weather` WebSocket frame
+  (current conditions, metrics, hourly and daily forecasts) and renders
+  crisp GU vector icons (no missing emoji in `ltn0.pgf`).
+- **Alarm Clock**: persists up to 8 alarms in `alarms.cfg` next to the
+  EBOOT, rings offline using a synthesized chime on `sceAudio`, wakes the
+  screen bypassing `suppress`, and supports snooze (`X`) and dismiss
+  (`O` / `START`).
+- **Full Kiosk API**: handles `playback`, `tagLists`, `displayState`,
+  `setBrightness` (software dim overlay), `setSuppress`, `showText`
+  (with `bgColorHex` and optional `http://` JPEG `imageUrl`),
+  `dismissText`, `playAudio` (WAV PCM and MP3 via `libmpg123`, 30 s cap),
+  `stopAudio`, `weather`, `searchEmpty`, and `refresh`.
 
 Save and block are the kiosk-tier HTTP routes, so the access token in
 `config.txt` is all they need. History replays request `record=0` so
