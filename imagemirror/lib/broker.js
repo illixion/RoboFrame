@@ -28,7 +28,7 @@ const { createOrchestrator } = require('./orchestrator');
 const { createMqttBridge } = require('./mqtt-bridge');
 const { buildWeatherPayload, supportedForecasts } = require('./weather');
 
-function setupBroker({ server, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, expandBlockedTags }) {
+function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, expandBlockedTags }) {
     const srv = config.server || {};
     const ha = srv.ha || {};
     const mqttCfg = srv.mqtt || {};
@@ -91,7 +91,19 @@ function setupBroker({ server, app, config, dataPath, search, reshuffle, increme
         process.exit(1);
     }
 
-    const wss = new WebSocket.Server({ server, path: '/rpc/ws' });
+    const wss = new WebSocket.Server({ noServer: true });
+    const attachWsUpgrade = (srv) => {
+        srv.on('upgrade', (req, socket, head) => {
+            let pathname = '';
+            try { pathname = new URL(req.url, 'ws://placeholder').pathname; } catch (_) {}
+            if (pathname !== '/rpc/ws') { socket.destroy(); return; }
+            wss.handleUpgrade(req, socket, head, (ws) => {
+                wss.emit('connection', ws, req);
+            });
+        });
+    };
+    attachWsUpgrade(server);
+    if (tlsServer) attachWsUpgrade(tlsServer);
 
     // ----- In-memory state -------------------------------------------------
     const displayStates = {};              // deviceId → last `displayState` message

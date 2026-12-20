@@ -1381,16 +1381,17 @@ async function saveRandomRanks() {
     };
     incrementDisplayCountRef = incrementDisplayCount;
 
-    // Wire the WebSocket broker (and HA bridge if configured) onto the same
-    // server that serves the image API. One process, one port, no proxy.
-    // If TLS_CERT + TLS_KEY (or config.server.tls.{cert,key}) are configured,
-    // start an HTTPS/WSS server enforcing TLS 1.2+ with ChaCha20-Poly1305
-    // prioritized for low-spec clients (e.g. PSP).
+    // Wire the WebSocket broker (and HA bridge if configured) onto the HTTP
+    // server and, if configured, a parallel HTTPS/WSS server enforcing
+    // TLS 1.2+ with ChaCha20-Poly1305 + X25519 prioritized for low-spec
+    // clients (e.g. PSP) without breaking existing HTTP LAN clients.
     const tlsCfg = (config && config.server && config.server.tls) || {};
     const tlsCertPath = process.env.TLS_CERT || tlsCfg.cert || '';
     const tlsKeyPath = process.env.TLS_KEY || tlsCfg.key || '';
-    const tlsEnabled = Boolean(tlsCertPath && tlsKeyPath);
-    const server = tlsEnabled
+    const tlsPort = Number(process.env.TLS_PORT || tlsCfg.port || 0);
+    const tlsEnabled = Boolean(tlsCertPath && tlsKeyPath && tlsPort > 0);
+    const server = http.createServer(app);
+    const tlsServer = tlsEnabled
       ? require('https').createServer({
           cert: fs.readFileSync(tlsCertPath),
           key: fs.readFileSync(tlsKeyPath),
@@ -1406,24 +1407,29 @@ async function saveRandomRanks() {
           ].join(':'),
           ecdhCurve: 'X25519:prime256v1',
         }, app)
-      : http.createServer(app);
+      : null;
     // Prefetcher needs to invoke computeVariant through the cache so that a
     // /get arriving mid-compute shares the same promise.
     const prefetchVariant = (parts) =>
       imageCache.getOrCompute(parts, () => computeLimiter.run(() => computeVariant(parts),
         { priority: 'background', key: imageCache.keyOf(parts) }));
     brokerRef = setupBroker({
-      server, app, config, dataPath: DATA_PATH, search, reshuffle, incrementDisplayCount,
+      server, tlsServer, app, config, dataPath: DATA_PATH, search, reshuffle, incrementDisplayCount,
       imageCache, prefetcher, prefetchVariant,
       expandBlockedTags: (tags) => expander.expandAll(tags),
     });
     server.listen(PORT, HOST, () => {
-      console.log(`Server running on ${tlsEnabled ? 'https' : 'http'}://${HOST}:${PORT}`);
+      console.log(`Server running on http://${HOST}:${PORT}`);
       // Scene producers (server.scenes, off by default): one supervised
       // Chromium per configured stream, publishing WHIP into mediamtx.
       // Started after listen so /scenes/producer.html is reachable.
       sceneProducer.start();
     });
+    if (tlsServer) {
+      tlsServer.listen(tlsPort, HOST, () => {
+        console.log(`TLS server running on https://${HOST}:${tlsPort}`);
+      });
+    }
   } catch (err) {
     console.error("Initialization error:", err);
   }
