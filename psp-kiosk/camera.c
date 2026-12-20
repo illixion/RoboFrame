@@ -57,6 +57,10 @@ static int camLoadModules(void) {
         netdbgLog("cam: load USB_CAM failed 0x%08X", rc);
         return rc;
     }
+    rc = sceUtilityLoadUsbModule(PSP_USB_MODULE_MIC);
+    if (rc < 0 && rc != (int)0x80110F02) {
+        netdbgLog("cam: load USB_MIC rc=0x%08X (non-fatal)", rc);
+    }
     return 0;
 }
 
@@ -99,9 +103,24 @@ static int camStartHardware(void *workarea) {
                   drc, rc, sceUsbGetState());
     }
 
-    sceKernelDelayThread(400 * 1000);
+    /* Wait up to 6 seconds for Go!Cam USB enumeration (state & 0x002). */
+    int last_st = -1;
+    int established = 0;
+    for (int i = 0; i < 60 && (!g_running || *g_running); i++) {
+        int state = sceUsbGetState();
+        if (state != last_st) {
+            netdbgLog("cam: wait state=0x%08X (t=%dms)", state, i * 100);
+            last_st = state;
+        }
+        if (state & PSP_USB_CONNECTION_ESTABLISHED) {
+            established = 1;
+            break;
+        }
+        sceKernelDelayThread(100 * 1000);
+    }
     int lens = sceUsbCamGetLensDirection();
-    netdbgLog("cam: after delay state=0x%08X lens=%d", sceUsbGetState(), lens);
+    netdbgLog("cam: ready established=%d state=0x%08X lens=0x%08X",
+              established, sceUsbGetState(), lens);
 
     PspUsbCamSetupVideoParam param;
     memset(&param, 0, sizeof(param));
