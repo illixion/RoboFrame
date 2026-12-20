@@ -1599,8 +1599,10 @@ typedef struct {
 
 static void drawSlot(const Slot *s, int alpha, float kb_progress) {
     if (!s->w || !s->h || alpha <= 0) return;
-    int x0 = (SCR_W - s->w) / 2;
-    int y0 = (SCR_H - s->h) / 2;
+    int dst_x0 = (SCR_W - s->w) / 2;
+    int dst_y0 = (SCR_H - s->h) / 2;
+    int dst_w = s->w;
+    int dst_h = s->h;
     unsigned int color = ((unsigned int)alpha << 24) | 0x00FFFFFF;
 
     float u0 = 0.0f, v0 = 0.0f;
@@ -1611,6 +1613,26 @@ static void drawSlot(const Slot *s, int alpha, float kb_progress) {
         if (p > 1.0f) p = 1.0f;
         float e = p * p * (3.0f - 2.0f * p); /* smoothstep */
 
+        /* Fill the full 480x272 screen using aspect-preserving cover crop for
+         * landscape/near-landscape images; keep portraits aspect-fit. */
+        float src_aspect = (float)s->w / (float)s->h;
+        float dst_aspect = (float)SCR_W / (float)SCR_H;
+        float base_cw = (float)s->w;
+        float base_ch = (float)s->h;
+        if (src_aspect >= 1.15f) {
+            dst_x0 = 0;
+            dst_y0 = 0;
+            dst_w = SCR_W;
+            dst_h = SCR_H;
+            if (src_aspect > dst_aspect) {
+                base_ch = (float)s->h;
+                base_cw = base_ch * dst_aspect;
+            } else {
+                base_cw = (float)s->w;
+                base_ch = base_cw / dst_aspect;
+            }
+        }
+
         unsigned int h = (unsigned int)((unsigned long)s->id * 2654435761u);
         int zoom_in = (h & 1u) == 0u;
         int dx_bits = (int)((h >> 1) & 3u);
@@ -1619,13 +1641,15 @@ static void drawSlot(const Slot *s, int alpha, float kb_progress) {
         int dir_y = dy_bits == 0 ? -1 : (dy_bits == 1 ? 1 : 0);
         if (dir_x == 0 && dir_y == 0) dir_x = 1;
 
-        const float max_zoom = 1.12f;
+        const float max_zoom = 1.28f;
         float z = zoom_in ? (1.0f + (max_zoom - 1.0f) * e)
                           : (max_zoom - (max_zoom - 1.0f) * e);
-        float cw = (float)s->w / z;
-        float ch = (float)s->h / z;
+        float cw = base_cw / z;
+        float ch = base_ch / z;
         float max_ox = (float)s->w - cw;
         float max_oy = (float)s->h - ch;
+        if (max_ox < 0.0f) max_ox = 0.0f;
+        if (max_oy < 0.0f) max_oy = 0.0f;
         float px = dir_x > 0 ? e : (dir_x < 0 ? (1.0f - e) : 0.5f);
         float py = dir_y > 0 ? e : (dir_y < 0 ? (1.0f - e) : 0.5f);
         u0 = px * max_ox;
@@ -1645,19 +1669,19 @@ static void drawSlot(const Slot *s, int alpha, float kb_progress) {
     sceGuTexFlush();
 
     const int STRIP = 32;
-    int nstrips = (s->w + STRIP - 1) / STRIP;
+    int nstrips = (dst_w + STRIP - 1) / STRIP;
     SlotVertex *v = sceGuGetMemory(nstrips * 2 * sizeof(SlotVertex));
-    float du = (u1 - u0) / (float)s->w;
+    float du = (u1 - u0) / (float)dst_w;
     int i = 0;
-    for (int sx = 0; sx < s->w; sx += STRIP) {
-        int sw = s->w - sx < STRIP ? s->w - sx : STRIP;
+    for (int sx = 0; sx < dst_w; sx += STRIP) {
+        int sw = dst_w - sx < STRIP ? dst_w - sx : STRIP;
         v[i].u = u0 + (float)sx * du;        v[i].v = v0;
         v[i].color = color;
-        v[i].x = x0 + sx;                    v[i].y = y0;        v[i].z = 0; v[i].pad = 0;
+        v[i].x = dst_x0 + sx;                v[i].y = dst_y0;         v[i].z = 0; v[i].pad = 0;
         i++;
         v[i].u = u0 + (float)(sx + sw) * du; v[i].v = v1;
         v[i].color = color;
-        v[i].x = x0 + sx + sw;               v[i].y = y0 + s->h; v[i].z = 0; v[i].pad = 0;
+        v[i].x = dst_x0 + sx + sw;           v[i].y = dst_y0 + dst_h; v[i].z = 0; v[i].pad = 0;
         i++;
     }
     sceKernelDcacheWritebackRange(v, i * sizeof(SlotVertex));
