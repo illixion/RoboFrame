@@ -36,8 +36,8 @@ debug_port=9999
 
 # Go!Cam (PSP-300/450) motion detection to wake/sleep the LCD.
 cam_enabled=1
-cam_pixel_thresh=24
-cam_motion_pct=3
+cam_pixel_thresh=36
+cam_motion_pct=6
 cam_idle_sec=60
 
 # Alarm clock defaults (persisted alarms live in alarms.cfg).

@@ -251,13 +251,17 @@ static int cameraThread(SceSize args, void *argp) {
             int thresh = cfg.cam_pixel_thresh;
             int changed = 0;
             int sampled = 0;
-            /* Sample every 2nd pixel in x and y (80x60 = 4800 points) for
-             * low CPU usage and mild spatial noise suppression. */
+            /* Compare 2x2 block-averaged luma to suppress single-pixel CCD
+             * grain while keeping real motion sharp. */
             for (int y = 4; y < CAM_H - 4; y += 2) {
-                const unsigned char *p = prev + y * CAM_W;
-                const unsigned char *c = curr + y * CAM_W;
+                const unsigned char *p0 = prev + y * CAM_W;
+                const unsigned char *p1 = p0 + CAM_W;
+                const unsigned char *c0 = curr + y * CAM_W;
+                const unsigned char *c1 = c0 + CAM_W;
                 for (int x = 4; x < CAM_W - 4; x += 2) {
-                    int diff = (int)c[x] - (int)p[x];
+                    int pa = (p0[x] + p0[x + 1] + p1[x] + p1[x + 1]) >> 2;
+                    int ca = (c0[x] + c0[x + 1] + c1[x] + c1[x + 1]) >> 2;
+                    int diff = ca - pa;
                     if (diff < 0) diff = -diff;
                     if (diff > thresh) changed++;
                     sampled++;

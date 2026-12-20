@@ -1552,6 +1552,9 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         g_ui_mode = UI_ALARMS; snprintf(reply, rlen, "OK\n");
     } else if (!strcmp(cmd, "ui settings")) {
         g_ui_mode = UI_SETTINGS; snprintf(reply, rlen, "OK\n");
+    } else if (!strcmp(cmd, "save")) {
+        int ok = configSave() == 0;
+        snprintf(reply, rlen, ok ? "OK saved config.txt\n" : "ERR save failed\n");
     } else {
         snprintf(reply, rlen, "ERR unknown cmd '%s' (try 'help')\n", cmd);
     }
