@@ -304,6 +304,7 @@ static int wifiConnect(void) {
     int rc = sceNetApctlConnect(cfg.wifi_profile);
     if (rc < 0) return rc;
     int last_state = -1;
+    int tries = 0;
     while (g_running) {
         int state = 0;
         if ((rc = sceNetApctlGetState(&state)) < 0) return rc;
@@ -314,6 +315,11 @@ static int wifiConnect(void) {
             last_state = state;
         }
         if (state == PSP_NET_APCTL_STATE_GOT_IP) return 0;
+        if (tries++ >= 200) { /* 20 s timeout — retry cleanly */
+            sceNetApctlDisconnect();
+            sceKernelDelayThread(500 * 1000);
+            return -1;
+        }
         sceKernelDelayThread(100 * 1000);
     }
     return -1;
@@ -1053,6 +1059,8 @@ static int wsThread(SceSize args, void *argp) {
 
     int backoff_s = 2;
     while (g_running && !g_ws_denied) {
+        while (g_running && !g_net_ready) sceKernelDelayThread(200 * 1000);
+        if (!g_running || g_ws_denied) break;
         char path[512];
         snprintf(path, sizeof(path), "/rpc/ws?token=%s", cfg.token);
         int s = wsConnect(cfg.host, cfg.port, path);
@@ -1139,15 +1147,30 @@ drop:
     return 0;
 }
 
-static int fetchThread(SceSize args, void *argp) {
-    int rc;
-    setStatus("connecting to wifi", 0);
-    if ((rc = wifiConnect()) < 0) {
+static int wifiEnsureConnected(void) {
+    int state = 0;
+    if (sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP) {
+        if (!g_net_ready) {
+            union SceNetApctlInfo info;
+            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
+                snprintf(g_local_ip, sizeof(g_local_ip), "%s", info.ip);
+            g_net_ready = 1;
+        }
+        return 0;
+    }
+
+    g_net_ready = 0;
+    setToast("wifi: reconnecting", 1, 3000);
+    sceNetApctlDisconnect();
+    sceKernelDelayThread(800 * 1000);
+
+    int rc = wifiConnect();
+    if (rc < 0) {
         char err[96];
         snprintf(err, sizeof(err), "wifi connect failed 0x%08X%s", rc,
                  (rc & 0xFFFF0000) == (int)0x80410000 ? " (WLAN switch?)" : "");
         setStatus(err, 1);
-        return 0;
+        return rc;
     }
 
     union SceNetApctlInfo info;
@@ -1158,9 +1181,26 @@ static int fetchThread(SceSize args, void *argp) {
         setStatus(msg, 0);
     }
     g_net_ready = 1;
+    return 0;
+}
+
+static int fetchThread(SceSize args, void *argp) {
+    setStatus("connecting to wifi", 0);
+    while (g_running && wifiEnsureConnected() < 0) {
+        sceKernelDelayThread(5 * 1000 * 1000);
+    }
+    if (!g_running) return 0;
 
     int unsupported_streak = 0;
+    int wifi_check_ticks = 0;
     while (g_running) {
+        if (++wifi_check_ticks >= 40) { /* ~2 s at 50 ms idle sleep */
+            wifi_check_ticks = 0;
+            if (wifiEnsureConnected() < 0) {
+                sceKernelDelayThread(3 * 1000 * 1000);
+                continue;
+            }
+        }
         if (g_action != ACT_NONE) runAction();
         if (!g_want_next || g_incoming) {
             sceKernelDelayThread(50 * 1000);
@@ -1623,24 +1663,50 @@ int main(void) {
                 if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_CIRCLE)) g_ui_mode = UI_SLIDESHOW;
             } else {
                 AlarmEntry *a = &g_alarms.items[g_alarm_sel];
+                static unsigned int rep_btn = 0;
+                static u64 rep_next = 0;
+                static int rep_count = 0;
+                u64 rnow = 0;
+                sceRtcGetCurrentTick(&rnow);
+                u64 rfreq = sceRtcGetTickResolution();
+
                 if (pressed & PSP_CTRL_LEFT) g_alarm_edit = g_alarm_edit <= 1 ? 3 : g_alarm_edit - 1;
                 if (pressed & PSP_CTRL_RIGHT) g_alarm_edit = g_alarm_edit >= 3 ? 1 : g_alarm_edit + 1;
-                if (pressed & PSP_CTRL_UP) {
+
+                unsigned int step_dir = 0;
+                if (pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN)) {
+                    step_dir = (pressed & PSP_CTRL_UP) ? PSP_CTRL_UP : PSP_CTRL_DOWN;
+                    rep_btn = step_dir;
+                    rep_count = 0;
+                    rep_next = rnow + (rfreq * 380) / 1000;
+                } else if (rep_btn && (pad.Buttons & rep_btn) && (g_alarm_edit == 1 || g_alarm_edit == 2)) {
+                    if (rnow >= rep_next) {
+                        step_dir = rep_btn;
+                        rep_count++;
+                        unsigned int delay_ms = rep_count >= 8 ? 55 : 110;
+                        rep_next = rnow + (rfreq * delay_ms) / 1000;
+                    }
+                } else {
+                    rep_btn = 0;
+                }
+
+                if (step_dir == PSP_CTRL_UP) {
                     if (g_alarm_edit == 1) a->hour = (a->hour + 1) % 24;
                     else if (g_alarm_edit == 2) a->minute = (a->minute + 1) % 60;
                     else a->days_mask = alarmNextDaysPreset(a->days_mask);
-                }
-                if (pressed & PSP_CTRL_DOWN) {
+                } else if (step_dir == PSP_CTRL_DOWN) {
                     if (g_alarm_edit == 1) a->hour = (a->hour + 23) % 24;
                     else if (g_alarm_edit == 2) a->minute = (a->minute + 59) % 60;
                     else a->days_mask = alarmNextDaysPreset(a->days_mask);
                 }
                 if (pressed & PSP_CTRL_CROSS) {
                     alarmSave();
+                    rep_btn = 0;
                     g_alarm_edit = g_alarm_edit >= 3 ? 0 : g_alarm_edit + 1;
                 }
                 if (pressed & PSP_CTRL_CIRCLE) {
                     alarmSave();
+                    rep_btn = 0;
                     g_alarm_edit = 0;
                 }
             }
