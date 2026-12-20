@@ -1812,14 +1812,28 @@ int main(void) {
     }
 
     int relaunch = netdbgShouldRelaunch();
+    g_running = 0;
     audioSetAlarmRinging(0);
     audioStopUrl();
+    sceKernelDelayThread(400 * 1000);
     if (font) intraFontUnload(font);
     intraFontShutdown();
     if (g_hw_display && !g_display_on) kdispSetDisplay(1);
     sceGuTerm();
     if (relaunch) {
-        sceKernelLoadExec("ms0:/PSP/GAME/pspkiosk/EBOOT.PBP", NULL);
+        sceNetApctlDisconnect();
+        sceKernelDelayThread(200 * 1000);
+        sceNetApctlTerm();
+        sceNetInetTerm();
+        sceNetTerm();
+        static char exec_path[] = "ms0:/PSP/GAME/pspkiosk/EBOOT.PBP";
+        struct SceKernelLoadExecParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        param.args = (SceSize)(strlen(exec_path) + 1);
+        param.argp = exec_path;
+        param.key = "game";
+        sceKernelLoadExec(exec_path, &param);
     }
     sceKernelExitGame();
     return 0;
