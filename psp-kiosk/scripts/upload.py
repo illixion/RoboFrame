@@ -33,25 +33,33 @@ def main():
             buf += chunk
 
         s.sendall(f"put {name} {len(data)}\n".encode())
-        resp = b""
-        while b"\n" not in resp:
+        buf = b""
+        while True:
             chunk = s.recv(256)
             if not chunk:
+                print("Connection closed before READY", file=sys.stderr)
+                return 1
+            buf += chunk
+            lines = buf.decode(errors="replace").splitlines()
+            if "READY" in lines:
                 break
-            resp += chunk
-        line = resp.decode(errors="replace").strip()
-        if line != "READY":
-            print(f"Server rejected upload: {line}", file=sys.stderr)
-            return 1
+            err = next((l for l in lines if l.startswith("ERR ")), None)
+            if err:
+                print(f"Server rejected upload: {err}", file=sys.stderr)
+                return 1
 
         s.sendall(data)
-        resp = b""
-        while b"\n" not in resp:
+        buf = b""
+        while True:
             chunk = s.recv(256)
             if not chunk:
                 break
-            resp += chunk
-        print(resp.decode(errors="replace").strip())
+            buf += chunk
+            lines = buf.decode(errors="replace").splitlines()
+            done = next((l for l in lines if l.startswith("OK uploaded") or l.startswith("ERR ")), None)
+            if done:
+                print(done)
+                break
 
         if args.relaunch:
             s.sendall(b"relaunch\n")
