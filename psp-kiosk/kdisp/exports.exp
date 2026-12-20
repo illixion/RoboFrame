@@ -11,6 +11,9 @@ PSP_EXPORT_END
 PSP_EXPORT_START(kdisp, 0, 0x4001)
 PSP_EXPORT_FUNC(kdispSetDisplay)
 PSP_EXPORT_FUNC(kdispHasLcdPower)
+PSP_EXPORT_FUNC(kdispGetBrightness)
+PSP_EXPORT_FUNC(kdispSetBrightness)
+PSP_EXPORT_FUNC(kdispRelaunch)
 PSP_EXPORT_END
 
 PSP_END_EXPORTS

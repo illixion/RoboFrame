@@ -43,6 +43,9 @@
 /* kdisp.prx syscall exports (weak import — only call when g_hw_display). */
 int kdispSetDisplay(int on);
 int kdispHasLcdPower(void);
+int kdispGetBrightness(void);
+int kdispSetBrightness(int level);
+int kdispRelaunch(const char *path);
 
 PSP_MODULE_INFO("RoboFramePSP", 0, 2, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -878,8 +881,14 @@ static void runAction(void) {
 static void applyDisplayPower(int on, int report_ws) {
     if (g_display_on == on) return;
     g_display_on = on;
-    if (g_hw_display) kdispSetDisplay(on);
-    netdbgLog("display: %s (hw=%d)", on ? "ON" : "OFF", g_hw_display);
+    int rc = 0;
+    int hwb = -1;
+    if (g_hw_display) {
+        rc = kdispSetDisplay(on);
+        hwb = kdispGetBrightness();
+    }
+    netdbgLog("display: %s (hw=%d rc=0x%08X hwb=%d)", on ? "ON" : "OFF",
+              g_hw_display, (unsigned)rc, hwb);
     if (!report_ws) return;
     char msg[224];
     snprintf(msg, sizeof(msg),
@@ -961,7 +970,10 @@ static void handleWsFrame(const char *json) {
             if (b < 0) b = 0;
             if (b > 255) b = 255;
             g_brightness = b;
-            netdbgLog("display: brightness=%d", b);
+            int hwb = -1;
+            if (g_hw_display && g_display_on)
+                hwb = kdispSetBrightness((b * 100) / 255);
+            netdbgLog("display: brightness=%d (hwb=%d)", b, hwb);
             char msg[192];
             snprintf(msg, sizeof(msg),
                      "{\"action\":\"reportDisplay\",\"payload\":{\"deviceId\":\"%s\","
@@ -1193,11 +1205,12 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
                  "  put <file> <size> - upload EBOOT.PBP/kdisp.prx/config.txt\n"
                  "  relaunch | quit\n");
     } else if (!strcmp(cmd, "status")) {
+        int hwb = g_hw_display ? kdispGetBrightness() : -1;
         snprintf(reply, rlen,
-                 "ip=%s ws=%d display=%d bright=%d suppress=%d hw_kdisp=%d\n"
+                 "ip=%s ws=%d display=%d bright=%d hwb=%d suppress=%d hw_kdisp=%d\n"
                  "cam=%s active=%d motion=%d (%d%%) frames=%lu\n"
                  "front_id=%ld ui=%d alert=%d alarm_ringing=%d audio=%d\n",
-                 g_local_ip, g_ws_up, g_display_on, g_brightness, g_suppressed, g_hw_display,
+                 g_local_ip, g_ws_up, g_display_on, g_brightness, hwb, g_suppressed, g_hw_display,
                  g_cam_status.state, g_cam_status.active, g_cam_status.motion_detected,
                  g_cam_status.last_motion_pct, g_cam_status.frames,
                  g_slot[g_front].id, g_ui_mode, g_alert_active,
@@ -1236,7 +1249,10 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         g_brightness = b;
-        snprintf(reply, rlen, "OK brightness=%d\n", b);
+        int hwb = -1;
+        if (g_hw_display && g_display_on)
+            hwb = kdispSetBrightness((b * 100) / 255);
+        snprintf(reply, rlen, "OK brightness=%d hwb=%d\n", b, hwb);
     } else if (!strcmp(cmd, "suppress on")) {
         g_suppressed = 1; applyDisplayPower(0, 1); reportSuppressState(1);
         snprintf(reply, rlen, "OK suppress on\n");
@@ -1485,13 +1501,11 @@ int main(void) {
             }
         }
 
-        /* --- camera motion gating --- */
+        /* --- camera motion gating (edge-triggered so manual off sticks) --- */
         int cam_want = cameraWantDisplayOn();
-        if (cam_want >= 0) {
-            if (cam_want != g_last_cam_vis) {
-                g_last_cam_vis = cam_want;
-                if (g_ws_up) reportVisibility(cam_want);
-            }
+        if (cam_want >= 0 && cam_want != g_last_cam_vis) {
+            g_last_cam_vis = cam_want;
+            if (g_ws_up) reportVisibility(cam_want);
             if (!g_alarms.ringing && !g_alert_active) {
                 if (cam_want == 1 && !g_display_on && !g_suppressed) {
                     applyDisplayPower(1, 1);
@@ -1719,7 +1733,7 @@ int main(void) {
             }
         }
 
-        if (!(power_tick++ % 300)) scePowerTick(PSP_POWER_TICK_DISPLAY);
+        if (g_display_on && !(power_tick++ % 300)) scePowerTick(PSP_POWER_TICK_DISPLAY);
 
         /* --- draw --- */
         sceGuStart(GU_DIRECT, g_list);
@@ -1799,8 +1813,8 @@ int main(void) {
             }
         }
 
-        /* Software brightness dimming overlay (works everywhere). */
-        if (g_display_on && g_brightness < 255) {
+        /* Software brightness dimming overlay (only needed without kdisp). */
+        if (g_display_on && !g_hw_display && g_brightness < 255) {
             unsigned int dim_a = (unsigned int)(255 - g_brightness);
             uiDrawRect(0, 0, SCR_W, SCR_H, dim_a << 24);
         }
@@ -1827,6 +1841,7 @@ int main(void) {
         sceNetInetTerm();
         sceNetTerm();
         static char exec_path[] = "ms0:/PSP/GAME/pspkiosk/EBOOT.PBP";
+        if (g_hw_display) kdispRelaunch(exec_path);
         struct SceKernelLoadExecParam param;
         memset(&param, 0, sizeof(param));
         param.size = sizeof(param);

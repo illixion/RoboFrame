@@ -37,10 +37,26 @@ static void drawCircle(int cx, int cy, int r, unsigned int color) {
 }
 
 static void drawCloud(int cx, int cy, int s, unsigned int color) {
-    drawCircle(cx - s / 3, cy + s / 8, s / 3, color);
-    drawCircle(cx + s / 4, cy + s / 8, s / 4 + 1, color);
-    drawCircle(cx, cy - s / 10, s / 3 + 1, color);
-    uiDrawRect(cx - s / 2, cy + s / 8, cx + s / 2, cy + s / 2, color);
+    /* Flat pill-shaped base aligned flush with the bottom of the side bumps. */
+    int rl = (s * 24) / 100;
+    if (rl < 2) rl = 2;
+    int rr = (s * 20) / 100;
+    if (rr < 2) rr = 2;
+    int rt = (s * 30) / 100;
+    if (rt < 3) rt = 3;
+    int base = cy + (s * 30) / 100;
+    int xl = cx - (s * 24) / 100;
+    int xr = cx + (s * 24) / 100;
+    int xt = cx - (s * 2) / 100;
+    int yt = base - (s * 34) / 100;
+
+    drawCircle(xl, base - rl, rl, color);
+    drawCircle(xr, base - rr, rr, color);
+    drawCircle(xt, yt, rt, color);
+    /* Fill bottom bridge strictly between bump centers so corners stay rounded. */
+    int bridge_h = (rl < rr ? rl : rr) * 2 - 1;
+    if (bridge_h < 2) bridge_h = 2;
+    uiDrawRect(xl, base - bridge_h + 1, xr + 1, base + 1, color);
 }
 
 static void drawSun(int cx, int cy, int s, unsigned int color) {

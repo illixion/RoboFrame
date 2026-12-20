@@ -16,20 +16,34 @@
 #include <pspkernel.h>
 #include <pspsdk.h>
 #include <psploadcore.h>
+#include <pspdisplay_kernel.h>
 #include <string.h>
 
-PSP_MODULE_INFO("kdisp", 0x1006, 1, 1);
+PSP_MODULE_INFO("kdisp", 0x1006, 1, 3);
 PSP_MAIN_THREAD_ATTR(0);
 
 /* Kernel-only exports of sceDisplay_driver — no SDK header declares them. */
 int sceDisplayEnable(void);
 int sceDisplayDisable(void);
 
-/* sceSysconCtrlLcdPower: 6.60 NID and the pre-shuffle one as fallback. */
-#define NID_LCD_POWER_660 0x457D8D7C
-#define NID_LCD_POWER_OLD 0x9478F399
+/* CFW SystemCtrlForKernel::sctrlKernelLoadExecVSHMs2 NID. */
+#define NID_LOADEXEC_VSH_MS2 0xABA7F1B0
 
-static int (*g_lcdPower)(int on) = NULL;
+struct KdispLoadExecVSHParam {
+    SceSize size;
+    SceSize args;
+    void *argp;
+    const char *key;
+    u32 vshmain_args_size;
+    void *vshmain_args;
+    char *configfile;
+    u32 unk4;
+    u32 unk5;
+};
+
+static int (*g_loadExecVSHMs2)(const char *file, struct KdispLoadExecVSHParam *param) = NULL;
+static int g_savedBright = 40;
+static int g_savedUnk = 0;
 
 static void *findExport(const char *modname, const char *libname, u32 nid) {
     SceModule *mod = sceKernelFindModuleByName(modname);
@@ -51,32 +65,76 @@ static void *findExport(const char *modname, const char *libname, u32 nid) {
     return NULL;
 }
 
-/* on=0: display engine off + LCD/backlight power cut; on=1: reverse. */
+/* on=0: cut backlight brightness + disable display engine; on=1: reverse.
+ * Avoid calling sceSysconCtrlLcdPower(0) directly: cutting the panel rail
+ * without a full display-driver resume leaves the LCD out of sync (corrupted
+ * stripes) on wake until a real console sleep/resume cycle. */
 int kdispSetDisplay(int on) {
     int k1 = pspSdkSetK1(0);
     int rc;
     if (on) {
-        if (g_lcdPower) g_lcdPower(1);
         rc = sceDisplayEnable();
+        sceKernelDelayThread(20 * 1000);
+        sceDisplaySetBrightness(g_savedBright > 0 ? g_savedBright : 40, g_savedUnk);
     } else {
+        int lvl = 0, unk = 0;
+        sceDisplayGetBrightness(&lvl, &unk);
+        if (lvl > 0 && lvl <= 100) {
+            g_savedBright = lvl;
+            g_savedUnk = unk;
+        }
+        sceDisplaySetBrightness(0, 0);
         rc = sceDisplayDisable();
-        if (g_lcdPower) g_lcdPower(0);
     }
     pspSdkSetK1(k1);
     return rc;
 }
 
-/* 1 if the backlight can really be cut, 0 if only the display engine. */
+int kdispGetBrightness(void) {
+    int k1 = pspSdkSetK1(0);
+    int lvl = -1, unk = 0;
+    sceDisplayGetBrightness(&lvl, &unk);
+    pspSdkSetK1(k1);
+    return lvl;
+}
+
+int kdispSetBrightness(int level) {
+    int k1 = pspSdkSetK1(0);
+    if (level < 0) level = 0;
+    if (level > 100) level = 100;
+    if (level > 0) g_savedBright = level;
+    sceDisplaySetBrightness(level, g_savedUnk);
+    pspSdkSetK1(k1);
+    return level;
+}
+
+/* Always 1 now that hardware backlight control uses sceDisplaySetBrightness. */
 int kdispHasLcdPower(void) {
-    return g_lcdPower != NULL;
+    return 1;
+}
+
+int kdispRelaunch(const char *path) {
+    int k1 = pspSdkSetK1(0);
+    int rc = -1;
+    if (g_loadExecVSHMs2 && path && path[0]) {
+        static char pbuf[128];
+        strncpy(pbuf, path, sizeof(pbuf) - 1);
+        pbuf[sizeof(pbuf) - 1] = 0;
+        struct KdispLoadExecVSHParam param;
+        memset(&param, 0, sizeof(param));
+        param.size = sizeof(param);
+        param.args = (SceSize)(strlen(pbuf) + 1);
+        param.argp = pbuf;
+        param.key = "game";
+        rc = g_loadExecVSHMs2(pbuf, &param);
+    }
+    pspSdkSetK1(k1);
+    return rc;
 }
 
 int module_start(SceSize args, void *argp) {
-    g_lcdPower = findExport("sceSYSCON_Driver", "sceSyscon_driver",
-                            NID_LCD_POWER_660);
-    if (!g_lcdPower)
-        g_lcdPower = findExport("sceSYSCON_Driver", "sceSyscon_driver",
-                                NID_LCD_POWER_OLD);
+    g_loadExecVSHMs2 = findExport("SystemControl", "SystemCtrlForKernel",
+                                  NID_LOADEXEC_VSH_MS2);
     return 0;
 }
 
