@@ -108,7 +108,7 @@ public final class KioskRenderer {
 
     // Effects
     private var effect: (value: KioskSession.Effect, target: GLRenderTarget, start: TimeInterval?)?
-    private var audio: URL?
+    private var audio: KioskSession.AudioClip?
     private var alert: (value: RoboFrameAlert, background: (Float, Float, Float), text: GLTexture?, image: GLTexture?)?
 
     // Overlay
@@ -610,11 +610,11 @@ public final class KioskRenderer {
 
         if session.audio != audio {
             audio = session.audio
-            if let url = audio {
+            if let clip = audio {
                 if audioPlayer == nil {
                     audioPlayer = VideoPlayer(hwdec: "no", video: false) { [logger] line in logger.log(.warning, "\(line)") }
                 }
-                audioPlayer?.load(url, options: VideoPlayer.Options(loop: false, audio: true))
+                audioPlayer?.load(clip.url, options: VideoPlayer.Options(loop: false, audio: true, volume: clip.volume))
             } else {
                 audioPlayer?.stop()
             }

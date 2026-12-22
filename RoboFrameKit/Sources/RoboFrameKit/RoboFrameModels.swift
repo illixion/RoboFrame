@@ -413,7 +413,8 @@ public enum RoboFrameMessage: Equatable, Sendable {
     case stopVideo
     case playScene(RoboFrameScene)
     case stopScene
-    case playAudio(URL)
+    /// `volume` runs from 0 to 1; nil is full volume.
+    case playAudio(URL, volume: Double?)
     case stopAudio
     /// Reload: drop warm caches and follow the server's next frame. Not "advance".
     case refresh

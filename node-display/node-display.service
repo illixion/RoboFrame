@@ -6,7 +6,7 @@ After=graphical.target
 Requires=graphical.target
 
 [Service]
-ExecStart=/usr/bin/npm start --workspace=node-display
+ExecStart=/usr/bin/node node-display/server.js
 WorkingDirectory=/home/user/RoboFrame
 Restart=always
 RestartSec=3

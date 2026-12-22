@@ -28,6 +28,8 @@ const { createOrchestrator } = require('./orchestrator');
 const { createMqttBridge } = require('./mqtt-bridge');
 const { buildWeatherPayload, supportedForecasts } = require('./weather');
 
+const AUDIO_ACTIONS = new Set(['playAudio', 'stopAudio']);
+
 function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, expandBlockedTags }) {
     const srv = config.server || {};
     const ha = srv.ha || {};
@@ -359,10 +361,14 @@ function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuff
             haStates[message.payload.entity] = message;
         }
         if (message.action === 'weather') weatherMessage = message;
+        // Sound is addressed: a targeted audio frame reaches only the sockets
+        // of that device, so an announcement meant for one display doesn't
+        // play in every browser and headset window too.
+        const audioTarget = AUDIO_ACTIONS.has(message.action) ? message.payload?.target : null;
         wss.clients.forEach((client) => {
-            if (client.readyState === WebSocket.OPEN && client !== except) {
-                client.send(data);
-            }
+            if (client.readyState !== WebSocket.OPEN || client === except) return;
+            if (audioTarget && !wsDeviceIds.get(client)?.has(audioTarget)) return;
+            client.send(data);
         });
     }
 

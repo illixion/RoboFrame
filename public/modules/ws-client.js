@@ -232,7 +232,7 @@ export function connectWebSocket() {
                 dismissText();
                 break;
             case 'playAudio':
-                if (message.payload?.url) playAudio(message.payload.url);
+                if (message.payload?.url) playAudio(message.payload.url, message.payload.volume ?? 1);
                 break;
             case 'stopAudio':
                 stopAudio();

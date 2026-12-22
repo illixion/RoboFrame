@@ -108,12 +108,13 @@ export function stopScene() {
     disable(false);
 }
 
-export function playAudio(url) {
+export function playAudio(url, volume = 1) {
     stopAudio();
     const audioElement = document.createElement('audio');
     audioElement.preload = 'metadata';
     audioElement.autoplay = true;
     audioElement.loop = false;
+    audioElement.volume = Math.min(Math.max(Number(volume) || 0, 0), 1);
     audioElement.style.display = 'none';
     currentAudioElement = audioElement;
     document.body.appendChild(audioElement);

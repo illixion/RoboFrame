@@ -965,9 +965,10 @@ class Kiosk:
         elif action == "stopScene":
             self._stop_scene()
         elif action == "playAudio":
-            url = (msg.get("payload") or {}).get("url")
+            p = msg.get("payload") or {}
+            url = p.get("url")
             if url:
-                self._play_audio(url)
+                self._play_audio(url, p.get("volume"))
         elif action == "stopAudio":
             self._stop_audio()
         elif action == "showText":
@@ -1952,14 +1953,17 @@ class Kiosk:
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
 
-    def _spawn_mpv_audio(self, url):
+    def _spawn_mpv_audio(self, url, volume=None):
         # 30s cap mirrors public/modules/effects.js (visionOS SystemSound
         # parity). --no-video keeps mpv off the screen.
         cmd = [
             "mpv", "--no-video", "--no-input-default-bindings",
             "--no-input-terminal", "--no-terminal", "--really-quiet",
-            "--keep-open=no", "--length=30", url,
+            "--keep-open=no", "--length=30",
         ]
+        if isinstance(volume, (int, float)):
+            cmd.append(f"--volume={round(min(max(volume, 0), 1) * 100)}")
+        cmd.append(url)
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
@@ -2034,12 +2038,12 @@ class Kiosk:
                 return
         self._stop_video()
 
-    def _play_audio(self, url):
+    def _play_audio(self, url, volume=None):
         log.info("playAudio %s", url)
         self._stop_audio()
         try:
             with self.effect_lock:
-                self.audio_proc = self._spawn_mpv_audio(url)
+                self.audio_proc = self._spawn_mpv_audio(url, volume)
         except FileNotFoundError:
             log.warning("mpv not installed — playAudio dropped")
             return

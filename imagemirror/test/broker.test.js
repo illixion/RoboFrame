@@ -568,3 +568,27 @@ test('visibility:false no longer cascades a displayState:off (visibility is tele
 
     a.close(); b.close();
 });
+
+test('targeted audio reaches only the sockets of that device', async (t) => {
+    await startServer();
+    t.after(stopServer);
+    const kitchen = openClient();
+    const other = openClient();
+    const sender = openClient('test-token');
+    await Promise.all([kitchen.opened, other.opened, sender.opened]);
+    kitchen.send(JSON.stringify({ action: 'visibility', payload: { deviceId: 'kitchen', visible: true } }));
+    other.send(JSON.stringify({ action: 'visibility', payload: { deviceId: 'hall', visible: true } }));
+    await new Promise((r) => setTimeout(r, 50));
+
+    const send = (payload) => sender.send(JSON.stringify({
+        action: 'rpcsend', token: 'test-token', payload: { action: 'playAudio', payload },
+    }));
+    send({ url: 'http://x/a.mp3', target: 'kitchen', volume: 0.5 });
+    send({ url: 'http://x/b.mp3' });
+    await new Promise((r) => setTimeout(r, 100));
+
+    const urls = (c) => c.frames.filter((f) => f.action === 'playAudio').map((f) => f.payload.url);
+    assert.deepEqual(urls(kitchen), ['http://x/a.mp3', 'http://x/b.mp3']);
+    assert.deepEqual(urls(other), ['http://x/b.mp3']);
+    for (const c of [kitchen, other, sender]) c.close();
+});

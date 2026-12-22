@@ -319,8 +319,9 @@ final class SlideshowModel {
         case .dismissAlert: alert = nil
         case .playVideo(let url): effectVideoURL = url
         case .stopVideo: effectVideoURL = nil
-        case .playAudio(let url):
+        case .playAudio(let url, let volume):
             let player = AVPlayer(url: url)
+            player.volume = Float(volume ?? 1)
             audioPlayer = player
             player.play()
         case .stopAudio: audioPlayer?.pause(); audioPlayer = nil

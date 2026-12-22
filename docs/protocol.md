@@ -771,12 +771,18 @@ fits. Payload field names are stable.
 | `stopScene`  | —                                               |
 | `showText`   | `text`, `bgColorHex`, `imageUrl`                |
 | `dismissText`| —                                               |
-| `playAudio`  | `url`                                           |
-| `stopAudio`  | —                                               |
+| `playAudio`  | `url`, `volume`?, `target`?                     |
+| `stopAudio`  | `target`?                                       |
 | `setWebcam`  | `target`, `state`                               |
 | `mjpgstreaming` | (kiosk-internal; ignore on third-party clients) |
 | `refresh`    | — (kiosk reloads the page)                      |
 | `pong`       | reply to `ping`                                 |
+
+`playAudio` plays a short clip alongside whatever is on screen. `volume`
+runs from 0 to 1 (default 1). On both audio actions, `target` is a
+`deviceId`: the server sends the frame only to the sockets that have
+claimed that device, so a client never has to filter it. Without a
+`target` it goes to every client.
 
 `playScene` shows a **live** stream — a server-rendered animation page
 published into mediamtx (see the scenes section in the README). The

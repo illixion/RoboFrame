@@ -22,7 +22,7 @@ function loadBackend() {
     };
     childProcess.exec = (cmd, cb) => {
         setImmediate(() => {
-            if (cmd.includes('--query')) {
+            if (cmd.includes('--current')) {
                 const line = screen.on
                     ? 'HDMI-1 connected primary 1920x1080+0+0 (normal) 509mm x 286mm'
                     : 'HDMI-1 connected primary (normal) 509mm x 286mm';

@@ -80,7 +80,7 @@ public final class KioskSession {
     /// The latest effect video or live scene, for the renderer to play over the slideshow.
     public private(set) var effect: Effect?
     /// A `playAudio` clip, played alongside whatever is on screen.
-    public private(set) var audio: URL?
+    public private(set) var audio: AudioClip?
     public private(set) var toasts = KioskToasts()
     /// Posts the server put on screen, oldest first, for `←`.
     public private(set) var history: [RoboFramePost] = []
@@ -97,6 +97,12 @@ public final class KioskSession {
     public static let navIntentWindow: TimeInterval = 10
     public var sensors: [RoboFrameSensorReading] { Array(connection.sensors.values) }
     public var weather: RoboFrameWeather? { connection.weather }
+
+    public struct AudioClip: Equatable, Sendable {
+        public let url: URL
+        /// From 0 to 1.
+        public let volume: Double
+    }
 
     public enum Effect: Equatable, Sendable {
         case video(URL)
@@ -516,8 +522,8 @@ public final class KioskSession {
         case .stopScene:
             // A stopScene never tears down a playVideo.
             if case .scene = effect { effect = nil; onChange?() }
-        case .playAudio(let url):
-            audio = url
+        case .playAudio(let url, let volume):
+            audio = AudioClip(url: url, volume: volume ?? 1)
             onChange?()
         case .stopAudio:
             audio = nil

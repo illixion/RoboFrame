@@ -403,7 +403,10 @@ function create() {
         if (SESSION === 'wayland') return callback(null, null);
         const out = ensureX11Output();
         if (out) {
-            exec(`xrandr --display ${XRANDR_DISPLAY} --query`, (e, xout) => {
+            // --current reads the server's configuration without re-probing
+            // the monitor; --query logs its whole mode list to Xorg.0.log on
+            // every call.
+            exec(`xrandr --display ${XRANDR_DISPLAY} --current`, (e, xout) => {
                 if (e) return callback(null, null);
                 const re = new RegExp(`^${out.name}\\s+connected\\b[^\\n]*?\\s\\d+x\\d+\\+\\d+\\+\\d+`, 'm');
                 const isOn = re.test(xout);

@@ -56,6 +56,8 @@ final class VideoPlayer: @unchecked Sendable {
     struct Options: Equatable {
         var loop = true
         var audio = false
+        /// From 0 to 1.
+        var volume = 1.0
         /// Live streams: no buffering, RTSP over TCP.
         var lowLatency = false
         /// Pause on the last frame at the end instead of finishing: a
@@ -249,6 +251,7 @@ final class VideoPlayer: @unchecked Sendable {
             perform { [self] handle in
                 mpv_set_property_string(handle, "loop-file", options.loop ? "inf" : "no")
                 mpv_set_property_string(handle, "aid", options.audio ? "auto" : "no")
+                mpv_set_property_string(handle, "volume", String(Int((options.volume * 100).rounded())))
                 mpv_set_property_string(handle, "cache", options.lowLatency ? "no" : "auto")
                 mpv_set_property_string(handle, "rtsp-transport", "tcp")
                 mpv_set_property_string(handle, "keep-open", options.holdLastFrame ? "yes" : "no")

@@ -101,8 +101,9 @@ public enum RoboFrameFrames {
             )))
         case "stopScene": return message(.stopScene)
         case "playAudio":
-            guard let url = URL(string: try payload(URLPayload.self, data, decoder).url) else { return nil }
-            return message(.playAudio(url))
+            let clip = try payload(AudioPayload.self, data, decoder)
+            guard let url = URL(string: clip.url) else { return nil }
+            return message(.playAudio(url, volume: clip.volume.map { min(max($0, 0), 1) }))
         case "stopAudio": return message(.stopAudio)
         case "refresh": return message(.refresh)
         case "searchEmpty":
@@ -163,6 +164,7 @@ public enum RoboFrameFrames {
 
     private struct ListNumberPayload: Decodable { let listNumber: Int }
     private struct URLPayload: Decodable { let url: String }
+    private struct AudioPayload: Decodable { let url: String; let volume: Double? }
     private struct QueryPayload: Decodable { let query: String }
     private struct TargetPayload: Decodable { let target: String }
 
