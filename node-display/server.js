@@ -63,7 +63,7 @@ function isNightLightActive(now = new Date()) {
 }
 
 // Effect actions are home-control commands meant to grab the user's
-// attention. They wake the panel even while suppressed or tempDisabled —
+// attention (playAudio only when sound needs the panel). They wake the panel even while suppressed or tempDisabled —
 // the controller holds the panel on for EFFECT_HOLD_MS so the user can
 // see the notification, then normal priority takes over.
 const EFFECT_WAKE_ACTIONS = new Set(['playVideo', 'showText', 'playAudio', 'refresh']);
@@ -83,6 +83,7 @@ const {
 const displayEmitter = emitter;
 
 const { DisplayController } = require('./DisplayController');
+const { audioNeedsPanel } = require('./AudioOutput');
 
 const controller = new DisplayController({
   turnOn: turnDisplayOn,
@@ -290,8 +291,12 @@ function connectWebSocket() {
 
       default:
         if (EFFECT_WAKE_ACTIONS.has(message.action)) {
-          console.log(`effect[${message.action}]: holding panel on for ${EFFECT_HOLD_MS}ms`);
-          controller.startEffect();
+          const wake = () => {
+            console.log(`effect[${message.action}]: holding panel on for ${EFFECT_HOLD_MS}ms`);
+            controller.startEffect();
+          };
+          if (message.action === 'playAudio') audioNeedsPanel((needed) => { if (needed) wake(); });
+          else wake();
         }
         break;
     }

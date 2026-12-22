@@ -450,7 +450,8 @@ already broadcast.
 `switch.roboframe_<deviceId>_suppress` entity. While engaged, PIR motion
 won't wake the panel and the panel is held off; explicit `displayState`
 commands and effect actions (`playVideo`, `playScene`, `showText`,
-`playAudio`, `refresh`) still bypass it. The complementary inbound action is
+`playAudio`, `refresh`) still bypass it; node-display counts `playAudio` only
+when its host's default audio output is HDMI. The complementary inbound action is
 `setSuppress { target, state }` — sent by the broker when HA writes the
 switch's command topic.
 
@@ -666,7 +667,9 @@ Driven by inbound HA MQTT writes (or `rpcsend`). `target` is the kiosk's
 motion is ignored and the panel is held off. Explicit `displayState`
 commands and effect actions (`playVideo`, `playScene`, `showText`,
 `playAudio`, `refresh`) still wake the panel — the switch only gates
-ambient wake.
+ambient wake. node-display wakes it for `playAudio` only when its host's
+default audio output is HDMI (or can't be read), since other outputs play
+with the panel off.
 
 How a client honors `displayState: off` is platform-specific, but every
 slideshow client should report `visibility { deviceId, false }` while
