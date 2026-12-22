@@ -122,7 +122,7 @@ RPC_TOKEN=$(openssl rand -hex 16) ACCESS_TOKEN=$(openssl rand -hex 16) \
 cd imagemirror && npm test    # node:test, no extra runner
 ```
 
-The CLI is the only writer to the DuckDB. The server opens it read-only.
+The server opens the DuckDB read-only unless `server.ingest.roots` is set.
 
 ## The protocol doc — keep it current
 
@@ -305,8 +305,10 @@ the deadline) is the canary for the wake-advance class of bug.
 - **HA WebSocket forwarder is read-only.** It only echoes `state_changed`
   events for entities listed in `HA_FILTER_ENTITIES`. All control flow
   goes through MQTT discovery.
-- **One DuckDB writer.** `packages/cli` is the only writer. The server
-  opens read-only; future schema migrations ship as `packages/cli/sql/*.sql`.
+- **One DuckDB writer at a time.** `packages/cli` builds the library; the
+  server opens it read-only, or read-write when `server.ingest.roots` is set
+  so `lib/ingest.js` can add archived posts while it runs. Future schema
+  migrations ship as `packages/cli/sql/*.sql`.
 - **Tag queries run off materialized match sets.** One temp table of
   matching ids per distinct WHERE (`imagemirror/lib/searchQuery.js`),
   shared by concurrent callers, LRU-evicted. Don't add per-page caching

@@ -199,7 +199,7 @@ After bootstrapping, validate with:
 node packages/cli/src/index.mjs doctor --db ./posts.duckdb
 ```
 
-The CLI is the **only** writer to the DB; imagemirror opens it read-only. Future schema changes ship as additional `packages/cli/sql/*.sql` files.
+The CLI builds the DB and imagemirror opens it read-only, unless `server.ingest.roots` is set. Then imagemirror opens it read-write and accepts new files under those directories at `POST /ingest` (`rpcToken` only; `POST /ingest/check` reports which ids it already has), because DuckDB lets only one process hold the file. Future schema changes ship as additional `packages/cli/sql/*.sql` files.
 
 ## DuckDB schema
 

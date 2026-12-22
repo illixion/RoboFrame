@@ -22,6 +22,7 @@ const { createComputeLimiter } = require('./lib/computeLimiter');
 const { createVideoTranscoder } = require('./lib/videoTranscode');
 const { rewriteHlsPlaylist } = require('./lib/hlsPlaylist');
 const { createSceneProducer } = require('./lib/sceneProducer');
+const { createIngest, IngestError } = require('./lib/ingest');
 
 const config = loadConfig();
 const srv = config.server;
@@ -1170,6 +1171,12 @@ const RANDOM_RANK_REFRESH_INTERVAL_MS = RANDOM_RANK_REFRESH_HOURS > 0
 // disk. Empty string disables persistence entirely (always a fresh deck).
 const RANK_STATE_PATH = pickEnv('RANK_STATE_PATH', srv.slideshow?.rankStatePath, path.join(__dirname, 'random_ranks.parquet'));
 
+// Directories newly archived files may be added from (POST /ingest). Empty
+// keeps the library read-only.
+const INGEST_ROOTS = srv.ingest?.roots || [];
+let ingestRef = null;
+let ingestedRef = null;
+
 // Unwrap @duckdb/node-api list values (DuckDBListValue { items: [...] }) into
 // plain JS arrays, matching how the old `duckdb` package returned VARCHAR[]
 // columns like `tags`. BIGINT columns are left as BigInt — callers already
@@ -1213,9 +1220,10 @@ let db;
 
 async function attachReadOnlyFileDb() {
   return new Promise((resolve, reject) => {
-    db.run(`ATTACH '${DUCKDB_PATH}' AS file_db (READ_ONLY);`, (err) => {
+    const mode = INGEST_ROOTS.length ? 'READ_WRITE' : 'READ_ONLY';
+    db.run(`ATTACH '${DUCKDB_PATH}' AS file_db (${mode});`, (err) => {
       if (err) return reject(err);
-      console.log("Attached file_db in read-only mode.");
+      console.log(`Attached file_db (${mode}).`);
       resolve();
     });
   });
@@ -1338,6 +1346,9 @@ async function saveRandomRanks() {
     if (instanceConfig.threads) console.log(`DuckDB threads capped at ${instanceConfig.threads}`);
     console.log(`DuckDB memory limit ${instanceConfig.memory_limit || 'default (80% of RAM)'}, spill dir ${DUCKDB_TEMP_DIR}`);
     await attachReadOnlyFileDb();
+    if (INGEST_ROOTS.length) {
+      ingestRef = createIngest({ connection: await instance.connect(), roots: INGEST_ROOTS });
+    }
     await loadRandomRanks();
     ranksReady = true;
 
@@ -1358,6 +1369,17 @@ async function saveRandomRanks() {
     // and is what every kiosk renders from.
     const search = createSearch({ db, expander, hasPostsTags });
     searchRef = search;
+
+    // New posts join the deck unseen; `refresh` rebuilds the match sets so
+    // queries see them. A sender of many batches sets it on the last one only.
+    ingestedRef = async (newPostIds, refresh) => {
+        if (newPostIds.length) {
+            await new Promise((resolve, reject) => db.run(
+                `INSERT INTO random_ranks SELECT v.id, RANDOM(), 0 FROM (VALUES ${newPostIds.map((id) => `(${id})`).join(',')}) v(id);`,
+                (err) => (err ? reject(err) : resolve())));
+        }
+        if (refresh) search.clearCache();
+    };
 
     const reshuffle = async () => {
         await refreshRandomRanks();
@@ -1437,6 +1459,35 @@ async function saveRandomRanks() {
 
 
 // Express Routes
+
+// Library writes. Privileged: rpcToken only.
+function requireIngest(req, res, next) {
+  const t = req.query.token || req.headers['x-roboframe-token'] || '';
+  if (!RPC_TOKEN || t !== RPC_TOKEN) return res.status(401).send('Unauthorized: invalid or missing token');
+  if (!ingestRef || !ingestedRef) return res.status(503).send('Ingest not enabled or not ready');
+  next();
+}
+
+function ingestRoute(handler) {
+  return async (req, res) => {
+    try {
+      res.json(await handler(req.body || {}));
+    } catch (err) {
+      console.error(`[ingest] ${err.message}`);
+      res.status(err instanceof IngestError ? 400 : 500).send(err.message);
+    }
+  };
+}
+
+app.post('/ingest/check', requireIngest, ingestRoute((body) => ingestRef.check(body.ids || [])));
+
+app.post('/ingest', requireIngest, ingestRoute(async ({ items, refresh = true }) => {
+  const added = await ingestRef.add(items);
+  await ingestedRef(added.newPostIds, refresh);
+  console.log(`[ingest] ${added.posts} posts, ${added.paths} paths added`);
+  return { posts: added.posts, paths: added.paths };
+}));
+
 app.get('/get', (req, res) => {
   processRequestV2(req, res).catch((err) => {
     console.error('Unhandled /get error:', err);

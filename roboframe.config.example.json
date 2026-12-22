@@ -13,6 +13,8 @@
     "imageMirrorPath": "/path/to/optional/mirror",
     "savePath": "/tmp",
     "duckdbPath": "./posts.duckdb",
+    "_ingestComment": "Optional. Directories newly archived files may be added from: POST /ingest (rpcToken only) then adds their posts to the running library, which is opened read-write instead of read-only. Applied at startup. Empty = off.",
+    "ingest": { "roots": [] },
     "duckdbThreads": 4,
     "duckdbMemoryLimit": "768MB",
     "_duckdbMemoryLimitComment": "DuckDB buffer-pool bound. Its own default is 80% of RAM, and it keeps every file-DB page it has read until then. File pages are evicted first; in-memory state spills to duckdbTempDir (default imagemirror/.duckdb_tmp). '0' = DuckDB default. Applied at startup. Env overrides: DUCKDB_MEMORY_LIMIT, DUCKDB_TEMP_DIR.",
