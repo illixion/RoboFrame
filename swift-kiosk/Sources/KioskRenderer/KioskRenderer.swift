@@ -141,11 +141,16 @@ public final class KioskRenderer {
         let action: () -> Void
     }
     private var hudVisibleUntil: TimeInterval = 0
-    private var hudTexture: GLTexture?
+    private var lastHudToggle: TimeInterval = 0
     private var hudScale: Float = 0
     private var hudButtons: [HUDButton] = []
+    private var hudNormalTextures: [GLTexture] = []
+    private var hudPressedTextures: [GLTexture] = []
+    private var hudButtonRects: [PixelRect] = []
+    private var pressedHUDButton: Int?
     private var touchStart: (x: Float, y: Float, time: TimeInterval)?
     private var activeFingerId: SDL_FingerID?
+    private var menuRect: PixelRect?
 
     private var dirty = true
     private var timer: DispatchSourceTimer?
@@ -262,8 +267,9 @@ public final class KioskRenderer {
             animating = true
             dirty = true
         }
-        if hudVisibleUntil > 0, now >= hudVisibleUntil {
+        if hudVisibleUntil > 0, activeFingerId == nil, now >= hudVisibleUntil {
             hudVisibleUntil = 0
+            pressedHUDButton = nil
             dirty = true
         }
 
@@ -331,7 +337,8 @@ public final class KioskRenderer {
             compositor.draw(slot.texture, in: photo, alpha: alpha, blend: .add, region: slot.region)
         case .video(let target, _):
             // mpv letterboxes into the full-screen target itself.
-            compositor.draw(target.texture, in: PixelRect(x: 0, y: 0, width: Float(width), height: Float(height)), alpha: alpha, blend: .add)
+            compositor.draw(target.texture, in: PixelRect(x: 0, y: 0, width: Float(width), height: Float(height)),
+                            alpha: alpha, blend: alpha >= 0.999 ? .over : .add)
         }
     }
 
@@ -847,45 +854,70 @@ public final class KioskRenderer {
         }
         if let menuTexture {
             compositor.fill(PixelRect(x: 0, y: 0, width: Float(width), height: Float(height)), red: 0, green: 0, blue: 0, alpha: 0.45)
-            draw(menuTexture, x: (Float(width) - Float(menuTexture.width)) / 2, y: (Float(height) - Float(menuTexture.height)) / 2)
-        } else if hudVisibleUntil > now {
-            ensureHUD()
-            if let hudTexture {
-                let rect = hudRect(for: hudTexture)
-                draw(hudTexture, x: rect.x, y: rect.y)
+            let mx = (Float(width) - Float(menuTexture.width)) / 2
+            let my = (Float(height) - Float(menuTexture.height)) / 2
+            menuRect = PixelRect(x: mx, y: my, width: Float(menuTexture.width), height: Float(menuTexture.height))
+            draw(menuTexture, x: mx, y: my)
+        } else {
+            menuRect = nil
+            if hudVisibleUntil > now {
+                ensureHUD()
+                for (index, rect) in hudButtonRects.enumerated() {
+                    let isPressed = (pressedHUDButton == index)
+                    let tex = isPressed ? hudPressedTextures[index] : hudNormalTextures[index]
+                    draw(tex, x: rect.x, y: rect.y)
+                }
             }
         }
     }
 
-    private func hudRect(for texture: GLTexture) -> PixelRect {
-        let margin = 24 * scale
-        return PixelRect(x: (Float(width) - Float(texture.width)) / 2,
-                         y: Float(height) - Float(texture.height) - margin,
-                         width: Float(texture.width),
-                         height: Float(texture.height))
-    }
-
     private func ensureHUD() {
         let fontScale = scale * Float(session.config.textZoom) / 100
-        if hudTexture != nil, hudScale == fontScale { return }
+        if !hudNormalTextures.isEmpty, hudScale == fontScale { return }
         hudScale = fontScale
         hudButtons = [
-            HUDButton(label: "◀", action: { [weak self] in self?.session.handleKey(.left) }),
-            HUDButton(label: "▶", action: { [weak self] in self?.session.handleKey(.right) }),
-            HUDButton(label: "★ Save", action: { [weak self] in self?.session.handleKey(.character(" ")) }),
-            HUDButton(label: "⊘ Block", action: { [weak self] in self?.session.handleKey(.character("b")) }),
-            HUDButton(label: "◧ Sync", action: { [weak self] in self?.session.handleKey(.character("d")) }),
-            HUDButton(label: "⚙ Menu", action: { [weak self] in self?.session.handleKey(.character("m")) }),
+            HUDButton(label: "◀ Prev", action: { [weak self] in self?.session.handleKey(.left) }),
+            HUDButton(label: "▶ Next", action: { [weak self] in self?.session.handleKey(.right) }),
+            HUDButton(label: "💾 Save", action: { [weak self] in self?.session.handleKey(.character(" ")) }),
+            HUDButton(label: "🚫 Block", action: { [weak self] in self?.session.handleKey(.character("b")) }),
+            HUDButton(label: "🔄 Sync", action: { [weak self] in self?.session.handleKey(.character("d")) }),
+            HUDButton(label: "⚙️ Menu", action: { [weak self] in self?.session.handleKey(.character("m")) }),
         ]
-        let line = hudButtons.map(\.label).joined(separator: "   │   ")
         let size = max(14, Int(24 * fontScale))
-        let padX = max(12, Int(22 * fontScale))
-        let padY = max(8, Int(14 * fontScale))
-        let radius = max(6, Int(14 * fontScale))
-        hudTexture = text.box([line], size: size, rightAligned: false, padding: (padX, padY),
-                              background: (20, 20, 24, 225),
-                              color: SDL_Color(r: 240, g: 240, b: 240, a: 255),
-                              radius: radius)?.texture()
+        let padX = max(12, Int(18 * fontScale))
+        let padY = max(10, Int(14 * fontScale))
+        let radius = max(6, Int(12 * fontScale))
+        let gap = max(6, Float(10 * fontScale))
+        hudNormalTextures = hudButtons.compactMap { btn in
+            text.box([btn.label], size: size, rightAligned: false, padding: (padX, padY),
+                     background: (24, 24, 28, 228),
+                     color: SDL_Color(r: 240, g: 240, b: 240, a: 255),
+                     radius: radius)?.texture()
+        }
+        hudPressedTextures = hudButtons.compactMap { btn in
+            text.box([btn.label], size: size, rightAligned: false, padding: (padX, padY),
+                     background: (75, 115, 185, 245),
+                     color: SDL_Color(r: 255, g: 255, b: 255, a: 255),
+                     radius: radius)?.texture()
+        }
+        let totalW = hudNormalTextures.reduce(Float(0)) { $0 + Float($1.width) } + gap * Float(max(0, hudNormalTextures.count - 1))
+        let maxH = hudNormalTextures.map { Float($0.height) }.max() ?? 0
+        var x = (Float(width) - totalW) / 2
+        let y = Float(height) - maxH - 22 * scale
+        hudButtonRects = hudNormalTextures.map { tex in
+            let r = PixelRect(x: x, y: y, width: Float(tex.width), height: Float(tex.height))
+            x += Float(tex.width) + gap
+            return r
+        }
+    }
+
+    private func hudButtonIndex(atX x: Float, y: Float) -> Int? {
+        for (index, rect) in hudButtonRects.enumerated() {
+            if x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height {
+                return index
+            }
+        }
+        return nil
     }
 
     private func draw(_ texture: GLTexture, x: Float, y: Float, alpha: Float = 1) {
@@ -914,8 +946,25 @@ public final class KioskRenderer {
                 dirty = true
             case SDL_FINGERDOWN.rawValue:
                 if activeFingerId == nil {
+                    let x = event.tfinger.x * Float(width)
+                    let y = event.tfinger.y * Float(height)
                     activeFingerId = event.tfinger.fingerId
-                    touchStart = (event.tfinger.x * Float(width), event.tfinger.y * Float(height), now)
+                    touchStart = (x, y, now)
+                    if hudVisibleUntil > now, !session.isMenuOpen {
+                        let hit = hudButtonIndex(atX: x, y: y)
+                        if hit != pressedHUDButton { pressedHUDButton = hit; dirty = true }
+                        hudVisibleUntil = now + 8
+                    }
+                }
+            case SDL_FINGERMOTION.rawValue:
+                if activeFingerId == event.tfinger.fingerId {
+                    let x = event.tfinger.x * Float(width)
+                    let y = event.tfinger.y * Float(height)
+                    if hudVisibleUntil > now, !session.isMenuOpen {
+                        let hit = hudButtonIndex(atX: x, y: y)
+                        if hit != pressedHUDButton { pressedHUDButton = hit; dirty = true }
+                        hudVisibleUntil = now + 8
+                    }
                 }
             case SDL_FINGERUP.rawValue:
                 if activeFingerId == event.tfinger.fingerId, let start = touchStart {
@@ -924,15 +973,27 @@ public final class KioskRenderer {
                     handlePointerUp(startX: start.x, startY: start.y, endX: endX, endY: endY)
                     activeFingerId = nil
                     touchStart = nil
+                    if pressedHUDButton != nil { pressedHUDButton = nil; dirty = true }
                 }
             case SDL_MOUSEBUTTONDOWN.rawValue:
                 if event.button.which != UInt32(bitPattern: -1) { // ignore SDL_TOUCH_MOUSEID
-                    touchStart = (Float(event.button.x), Float(event.button.y), now)
+                    let x = Float(event.button.x), y = Float(event.button.y)
+                    touchStart = (x, y, now)
+                    if hudVisibleUntil > now, !session.isMenuOpen {
+                        let hit = hudButtonIndex(atX: x, y: y)
+                        if hit != pressedHUDButton { pressedHUDButton = hit; dirty = true }
+                    }
+                }
+            case SDL_MOUSEMOTION.rawValue:
+                if event.motion.which != UInt32(bitPattern: -1), touchStart != nil, hudVisibleUntil > now, !session.isMenuOpen {
+                    let hit = hudButtonIndex(atX: Float(event.motion.x), y: Float(event.motion.y))
+                    if hit != pressedHUDButton { pressedHUDButton = hit; dirty = true }
                 }
             case SDL_MOUSEBUTTONUP.rawValue:
                 if event.button.which != UInt32(bitPattern: -1), let start = touchStart {
                     handlePointerUp(startX: start.x, startY: start.y, endX: Float(event.button.x), endY: Float(event.button.y))
                     touchStart = nil
+                    if pressedHUDButton != nil { pressedHUDButton = nil; dirty = true }
                 }
             default:
                 break
@@ -964,25 +1025,41 @@ public final class KioskRenderer {
             return
         }
 
-        // Tap
+        // Menu tap interaction: outside closes, left half decrements, right half increments
         if session.isMenuOpen {
-            session.closeMenu()
-            dirty = true
-            return
-        }
-        if hudVisibleUntil > now, let hudTexture {
-            let rect = hudRect(for: hudTexture)
-            let insideX = endX >= rect.x && endX <= rect.x + rect.width
-            let insideY = endY >= rect.y && endY <= rect.y + rect.height
-            if insideX && insideY && !hudButtons.isEmpty {
-                let fraction = max(0, min(0.999, (endX - rect.x) / rect.width))
-                let index = Int(fraction * Float(hudButtons.count))
-                hudButtons[index].action()
-                hudVisibleUntil = now + 8
+            guard let rect = menuRect else { session.closeMenu(); dirty = true; return }
+            let inside = endX >= rect.x && endX <= rect.x + rect.width && endY >= rect.y && endY <= rect.y + rect.height
+            if !inside {
+                session.closeMenu()
                 dirty = true
                 return
             }
+            // Adjust currently selected row or select tapped row by vertical position
+            let headerFrac: Float = 0.10
+            let footerFrac: Float = 0.07
+            let relY = (endY - rect.y) / rect.height
+            if relY >= 1 - footerFrac {
+                session.closeMenu()
+            } else if relY >= headerFrac {
+                let isRight = endX >= rect.x + rect.width / 2
+                session.handleKey(isRight ? .right : .left)
+            }
+            dirty = true
+            return
         }
+
+        // HUD button tap
+        if hudVisibleUntil > now, let index = hudButtonIndex(atX: endX, y: endY), index < hudButtons.count {
+            hudButtons[index].action()
+            hudVisibleUntil = now + 8
+            lastHudToggle = now
+            dirty = true
+            return
+        }
+
+        // Debounced HUD toggle (prevents flickering from touch driver bursts)
+        guard now - lastHudToggle >= 0.35 else { return }
+        lastHudToggle = now
         hudVisibleUntil = hudVisibleUntil > now ? 0 : now + 8
         dirty = true
     }
