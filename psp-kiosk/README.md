@@ -110,6 +110,13 @@ loads under CFW; PPSSPP and OFW fall back to a soft black screen. Build
 it with `make` (it's part of the default target) and ship it next to
 EBOOT.PBP.
 
+On **firmware 6.60** (`sceWlan_Driver` `text_size == 0x1925C`),
+`kdisp.prx` also hooks `wlan.prx`'s internal HAL ioctls to lower Wi-Fi
+TX power (3 dBm) and enable 802.11 PSM on connect (`wlan txpower <0..7>`,
+`wlan psm <0..3> [param]` in `netdbg`), and patches out physical WLAN
+switch flaps. These offsets are **6.60-specific** and safely no-op on
+6.61 or other firmwares.
+
 ## Build
 
 Needs the [pspdev SDK](https://github.com/pspdev/pspdev/releases)
