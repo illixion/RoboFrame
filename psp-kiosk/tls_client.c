@@ -1,9 +1,11 @@
+#define FD_SETSIZE 256  /* PSP firmware sceNetInetSelect writes 32 bytes; newlib default is 64 (8 bytes). */
 #include "tls_client.h"
 #include "crypto_core.h"
 #include "config.h"
 #include "netdbg.h"
 
 #include <pspkernel.h>
+#include <pspnet_inet.h>
 #include <pspnet_resolver.h>
 
 #include <arpa/inet.h>
@@ -14,6 +16,8 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+
+_Static_assert(sizeof(fd_set) == 32, "sceNetInetSelect writes 32 bytes");
 
 #include <mbedtls/ssl.h>
 #include <mbedtls/ssl_ciphersuites.h>
@@ -52,19 +56,37 @@ static int g_has_psk = 0;
 static volatile int g_tls_inited = 0;
 static SceUID g_tls_sema = -1;
 
-/* Custom mbedTLS bio callbacks wired to PSP non-blocking sockets. */
+static int waitFd(int fd, int want_write, uint32_t timeout_ms) {
+    fd_set fds, efds;
+    FD_ZERO(&fds);
+    FD_ZERO(&efds);
+    FD_SET(fd, &fds);
+    FD_SET(fd, &efds);
+    struct SceNetInetTimeval tv = {
+        .tv_sec = (long)(timeout_ms / 1000),
+        .tv_usec = (long)((timeout_ms % 1000) * 1000)
+    };
+    int r = want_write
+        ? sceNetInetSelect(fd + 1, NULL, &fds, &efds, &tv)
+        : sceNetInetSelect(fd + 1, &fds, NULL, &efds, &tv);
+    if (r <= 0) return r;
+    if (FD_ISSET(fd, &efds)) return -1;
+    return FD_ISSET(fd, &fds) ? 1 : 0;
+}
+
+static int netWouldBlock(void) {
+    int e = sceNetInetGetErrno();
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR;
+}
+
+/* Custom mbedTLS bio callbacks wired to PSP firmware sockets. */
 static int pspBioSend(void *ctx, const unsigned char *buf, size_t len) {
     PspConn *c = (PspConn *)ctx;
     int fd = c->fd;
-    fd_set wf;
-    FD_ZERO(&wf);
-    FD_SET(fd, &wf);
-    struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
-    int r = select(fd + 1, NULL, &wf, NULL, &tv);
-    if (r <= 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
-    int n = send(fd, buf, (int)len, 0);
+    if (waitFd(fd, 1, 10000) <= 0) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    int n = (int)sceNetInetSend(fd, buf, len, 0);
     if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_WRITE;
+        if (netWouldBlock()) return MBEDTLS_ERR_SSL_WANT_WRITE;
         return -1;
     }
     return n;
@@ -74,19 +96,12 @@ static int pspBioRecvTimeout(void *ctx, unsigned char *buf, size_t len, uint32_t
     PspConn *c = (PspConn *)ctx;
     int fd = c->fd;
     if (c->read_timeout_ms > 0) timeout_ms = c->read_timeout_ms;
-    fd_set rf;
-    FD_ZERO(&rf);
-    FD_SET(fd, &rf);
-    struct timeval tv = {
-        .tv_sec = (long)(timeout_ms / 1000),
-        .tv_usec = (long)((timeout_ms % 1000) * 1000)
-    };
-    int r = select(fd + 1, &rf, NULL, NULL, &tv);
+    int r = waitFd(fd, 0, timeout_ms);
     if (r == 0) return MBEDTLS_ERR_SSL_TIMEOUT;
     if (r < 0) return -1;
-    int n = recv(fd, buf, (int)len, 0);
+    int n = (int)sceNetInetRecv(fd, buf, len, 0);
     if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) return MBEDTLS_ERR_SSL_WANT_READ;
+        if (netWouldBlock()) return MBEDTLS_ERR_SSL_WANT_READ;
         return -1;
     }
     if (n == 0) return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
@@ -235,34 +250,38 @@ int pspConnOpen(PspConn *c, const char *host, int port, int use_tls,
         return -1;
     }
 
-    int s = socket(AF_INET, SOCK_STREAM, 0);
+    int s = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
     if (s < 0) {
         if (errbuf && errlen > 0) snprintf(errbuf, errlen, "socket() failed");
         return -1;
     }
 
     unsigned int timeout_us = (unsigned int)timeout_s * 1000 * 1000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout_us, sizeof(timeout_us));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &timeout_us, sizeof(timeout_us));
+    sceNetInetSetsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout_us, sizeof(timeout_us));
+    sceNetInetSetsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &timeout_us, sizeof(timeout_us));
 
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
     sin.sin_port = htons(port);
     sin.sin_addr = addr;
-    if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
-        if (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK) {
-            fd_set wf;
-            FD_ZERO(&wf);
-            FD_SET(s, &wf);
-            struct timeval tv = { .tv_sec = timeout_s, .tv_usec = 0 };
-            if (select(s + 1, NULL, &wf, NULL, &tv) <= 0) {
-                close(s);
+    if (sceNetInetConnect(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
+        int e = sceNetInetGetErrno();
+        if (e == EINPROGRESS || e == EAGAIN || e == EWOULDBLOCK) {
+            if (waitFd(s, 1, (uint32_t)timeout_s * 1000) <= 0) {
+                sceNetInetClose(s);
                 if (errbuf && errlen > 0) snprintf(errbuf, errlen, "connect timeout");
                 return -1;
             }
+            int so_err = 0;
+            socklen_t so_len = sizeof(so_err);
+            if (sceNetInetGetsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &so_len) < 0 || so_err) {
+                sceNetInetClose(s);
+                if (errbuf && errlen > 0) snprintf(errbuf, errlen, "connect failed");
+                return -1;
+            }
         } else {
-            close(s);
+            sceNetInetClose(s);
             if (errbuf && errlen > 0) snprintf(errbuf, errlen, "connect failed");
             return -1;
         }
@@ -274,14 +293,14 @@ int pspConnOpen(PspConn *c, const char *host, int port, int use_tls,
     mbedtls_ssl_init(&c->ssl);
     if (mbedtls_ssl_setup(&c->ssl, &g_ssl_conf) != 0) {
         mbedtls_ssl_free(&c->ssl);
-        close(s);
+        sceNetInetClose(s);
         c->fd = -1;
         if (errbuf && errlen > 0) snprintf(errbuf, errlen, "tls setup failed");
         return -1;
     }
     if (mbedtls_ssl_set_hostname(&c->ssl, host) != 0) {
         mbedtls_ssl_free(&c->ssl);
-        close(s);
+        sceNetInetClose(s);
         c->fd = -1;
         if (errbuf && errlen > 0) snprintf(errbuf, errlen, "tls hostname failed");
         return -1;
@@ -302,7 +321,7 @@ int pspConnOpen(PspConn *c, const char *host, int port, int use_tls,
             if (errbuf && errlen > 0)
                 snprintf(errbuf, errlen, "tls handshake -0x%04X", -rc);
             mbedtls_ssl_free(&c->ssl);
-            close(s);
+            sceNetInetClose(s);
             c->fd = -1;
             return -1;
         }
@@ -313,7 +332,7 @@ int pspConnOpen(PspConn *c, const char *host, int port, int use_tls,
         if (errbuf && errlen > 0) snprintf(errbuf, errlen, "tls cert pin mismatch");
         mbedtls_ssl_close_notify(&c->ssl);
         mbedtls_ssl_free(&c->ssl);
-        close(s);
+        sceNetInetClose(s);
         c->fd = -1;
         return -1;
     }
@@ -343,13 +362,9 @@ int pspConnSendAll(PspConn *c, const void *buf, int len, int timeout_s) {
                 continue;
             if (n <= 0) return -1;
         } else {
-            fd_set wf;
-            FD_ZERO(&wf);
-            FD_SET(c->fd, &wf);
-            struct timeval tv = { .tv_sec = timeout_s, .tv_usec = 0 };
-            if (select(c->fd + 1, NULL, &wf, NULL, &tv) <= 0) return -1;
-            n = send(c->fd, p, left, 0);
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            if (waitFd(c->fd, 1, (uint32_t)timeout_s * 1000) <= 0) return -1;
+            n = (int)sceNetInetSend(c->fd, p, (size_t)left, 0);
+            if (n < 0 && netWouldBlock()) continue;
             if (n <= 0) return -1;
         }
         p += n;
@@ -376,18 +391,11 @@ int pspConnRecvWait(PspConn *c, void *buf, int len, int timeout_ms) {
         return n > 0 ? n : -1;
     }
     for (;;) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(c->fd, &rf);
-        struct timeval tv = {
-            .tv_sec = timeout_ms / 1000,
-            .tv_usec = (timeout_ms % 1000) * 1000
-        };
-        int r = select(c->fd + 1, &rf, NULL, NULL, &tv);
+        int r = waitFd(c->fd, 0, (uint32_t)timeout_ms);
         if (r == 0) return 0;
         if (r < 0) return -1;
-        int n = recv(c->fd, buf, len, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        int n = (int)sceNetInetRecv(c->fd, buf, (size_t)len, 0);
+        if (n < 0 && netWouldBlock()) continue;
         if (n <= 0) return -1;
         return n;
     }
@@ -417,7 +425,7 @@ void pspConnClose(PspConn *c) {
         c->is_tls = 0;
     }
     if (c->fd >= 0) {
-        close(c->fd);
+        sceNetInetClose(c->fd);
         c->fd = -1;
     }
 }

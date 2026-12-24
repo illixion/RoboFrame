@@ -1,8 +1,9 @@
 #include "netdbg_sec.h"
 #include "crypto_core.h"
 
+#include <pspkernel.h>
+#include <pspnet_inet.h>
 #include <sys/socket.h>
-#include <sys/select.h>
 #include <errno.h>
 #include <string.h>
 
@@ -44,43 +45,33 @@ static void make_nonce_aad(uint32_t len, uint64_t seq,
     put_be64(aad + 4, seq);
 }
 
+int netdbgMustWait(void) {
+    int e = sceNetInetGetErrno();
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR;
+}
+
+/* Use non-blocking firmware socket calls instead of newlib select(), whose
+ * 8-byte fd_set is smaller than sceNetInetSelect's 32-byte write. */
 static int rawSendAll(int fd, const void *data, int len, int timeout_ms) {
     const unsigned char *p = data;
-    int off = 0;
+    int off = 0, waited = 0;
     while (off < len) {
-        fd_set wf;
-        FD_ZERO(&wf);
-        FD_SET(fd, &wf);
-        struct timeval tv = {
-            .tv_sec = timeout_ms / 1000,
-            .tv_usec = (timeout_ms % 1000) * 1000
-        };
-        int r = select(fd + 1, NULL, &wf, NULL, &tv);
-        if (r <= 0) return -1;
-        int n = send(fd, p + off, len - off, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return -1;
-        off += n;
+        int n = (int)sceNetInetSend(fd, p + off, len - off, 0);
+        if (n > 0) { off += n; waited = 0; continue; }
+        if (n == 0 || !netdbgMustWait() || waited >= timeout_ms) return -1;
+        sceKernelDelayThread(5 * 1000);
+        waited += 5;
     }
     return 0;
 }
 
 static int rawRecvWait(int fd, unsigned char *buf, int len, int timeout_ms) {
-    for (;;) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(fd, &rf);
-        struct timeval tv = {
-            .tv_sec = timeout_ms / 1000,
-            .tv_usec = (timeout_ms % 1000) * 1000
-        };
-        int r = select(fd + 1, &rf, NULL, NULL, &tv);
-        if (r == 0) return 0;
-        if (r < 0) return -1;
-        int n = recv(fd, buf, len, 0);
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-        if (n <= 0) return -1;
-        return n;
+    for (int waited = 0;; waited += 5) {
+        int n = (int)sceNetInetRecv(fd, buf, len, 0);
+        if (n > 0) return n;
+        if (n == 0 || !netdbgMustWait()) return -1;
+        if (waited >= timeout_ms) return 0;
+        sceKernelDelayThread(5 * 1000);
     }
 }
 

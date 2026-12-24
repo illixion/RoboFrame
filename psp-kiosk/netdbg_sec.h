@@ -25,6 +25,8 @@ typedef struct {
     int rx_len;
 } NetDbgSession;
 
+int netdbgMustWait(void);
+
 /* Perform server-side RFS1 handshake over fd using 32-byte PSK.
  * Returns 0 on success, -1 on auth/protocol/transport failure. */
 int netdbgSecAccept(NetDbgSession *sess, int fd, const unsigned char psk[NETDBG_PSK_LEN]);

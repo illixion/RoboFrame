@@ -5,11 +5,11 @@
 
 #include <pspkernel.h>
 #include <psprtc.h>
+#include <pspnet_inet.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/select.h>
 #include <unistd.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -33,6 +33,8 @@ static NetDbgCmdHandler g_handler = NULL;
 static const volatile int *g_running = NULL;
 static const volatile int *g_net_ready = NULL;
 static volatile int g_relaunch = 0;
+/* Set while a binary transfer owns the connection so async logs cannot interleave. */
+static volatile int g_quiet = 0;
 
 static NetDbgSession g_sess;
 static volatile int g_sess_active = 0;
@@ -48,11 +50,13 @@ static int sessSend(const void *data, int len) {
 
 static void ringAppend(const char *s, int len) {
     for (int i = 0; i < len; i++) {
-        g_log[g_log_head++] = s[i];
-        if (g_log_head >= LOG_BUF_SIZE) {
-            g_log_head = 0;
+        int at = g_log_head;
+        g_log[at] = s[i];
+        if (++at >= LOG_BUF_SIZE) {
+            at = 0;
             g_log_full = 1;
         }
+        g_log_head = at;
     }
 }
 
@@ -104,7 +108,7 @@ void netdbgLog(const char *fmt, ...) {
     line[total] = 0;
 
     ringAppend(line, total);
-    if (g_sess_active) {
+    if (g_sess_active && !g_quiet) {
         sessSend(line, total);
     }
 }
@@ -247,7 +251,9 @@ static void handleClient(int fd, const char *peer_ip) {
             sessSend(bye, (int)strlen(bye));
             break;
         } else if (!strncmp(line, "put ", 4)) {
+            g_quiet = 1;
             handleUpload(line + 4);
+            g_quiet = 0;
         } else if (!strcmp(line, "relaunch") || !strcmp(line, "reboot")) {
             const char *msg = "OK relaunching\n";
             sessSend(msg, (int)strlen(msg));
@@ -266,63 +272,85 @@ static void handleClient(int fd, const char *peer_ip) {
     g_sess_active = 0;
     netdbgSecFree(&g_sess);
     if (g_send_sema >= 0) sceKernelSignalSema(g_send_sema, 1);
-    close(fd);
+    sceNetInetClose(fd);
 }
 
-static int netdbgThread(SceSize args, void *argp) {
-    while ((!g_running || *g_running) && (!g_net_ready || !*g_net_ready)) {
-        sceKernelDelayThread(200 * 1000);
-    }
-    if (g_running && !*g_running) return 0;
+static int nonblocking(int fd) {
+    int on = 1;
+    return sceNetInetSetsockopt(fd, SOL_SOCKET, SO_NONBLOCK, &on, sizeof(on));
+}
 
-    if (!g_has_psk && !g_allow_insecure) {
-        netdbgLog("netdbg: disabled (set 64-hex netdbg_key in config.txt)");
-        return 0;
-    }
-
-    int ls = socket(AF_INET, SOCK_STREAM, 0);
-    if (ls < 0) {
-        netdbgLog("netdbg: socket() failed errno=%d", errno);
-        return 0;
-    }
-
+static int listenOn(void) {
+    int ls = sceNetInetSocket(AF_INET, SOCK_STREAM, 0);
+    if (ls < 0) return -1;
     int opt = 1;
-    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
     sin.sin_port = htons(g_port);
     sin.sin_addr.s_addr = INADDR_ANY;
+    sceNetInetSetsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    if (nonblocking(ls) < 0 ||
+        sceNetInetBind(ls, (struct sockaddr *)&sin, sizeof(sin)) < 0 ||
+        sceNetInetListen(ls, 2) < 0) {
+        sceNetInetClose(ls);
+        return -1;
+    }
+    return ls;
+}
 
-    if (bind(ls, (struct sockaddr *)&sin, sizeof(sin)) < 0 ||
-        listen(ls, 2) < 0) {
-        netdbgLog("netdbg: bind/listen :%d failed errno=%d", g_port, errno);
-        close(ls);
+static int netdbgThread(SceSize args, void *argp) {
+    if (!g_has_psk && !g_allow_insecure) {
+        netdbgLog("netdbg: disabled (set 64-hex netdbg_key in config.txt)");
         return 0;
     }
 
-    netdbgLog("netdbg: listening on tcp/%d (%s)", g_port,
-              g_has_psk ? "RFS1 encrypted" : "INSECURE plaintext");
-
+    int ls = -1, told = 0;
     while (!g_running || *g_running) {
-        fd_set rf;
-        FD_ZERO(&rf);
-        FD_SET(ls, &rf);
-        struct timeval tv = { .tv_sec = 0, .tv_usec = 500 * 1000 };
-        int r = select(ls + 1, &rf, NULL, NULL, &tv);
-        if (r <= 0) continue;
+        /* Network drops invalidate the listening socket; wait and reopen it. */
+        if (g_net_ready && !*g_net_ready) {
+            if (ls >= 0) {
+                sceNetInetClose(ls);
+                ls = -1;
+            }
+            sceKernelDelayThread(200 * 1000);
+            continue;
+        }
+        if (ls < 0) {
+            if ((ls = listenOn()) < 0) {
+                if (!told++) netdbgLog("netdbg: cannot listen on :%d (%d)", g_port, sceNetInetGetErrno());
+                sceKernelDelayThread(2000 * 1000);
+                continue;
+            }
+            told = 0;
+            netdbgLog("netdbg: listening on tcp/%d (%s)", g_port,
+                      g_has_psk ? "RFS1 encrypted" : "INSECURE plaintext");
+        }
 
         struct sockaddr_in cli;
         socklen_t clilen = sizeof(cli);
-        int cfd = accept(ls, (struct sockaddr *)&cli, &clilen);
-        if (cfd < 0) continue;
+        int cfd = sceNetInetAccept(ls, (struct sockaddr *)&cli, &clilen);
+        if (cfd < 0) {
+            if (!netdbgMustWait()) {
+                netdbgLog("netdbg: accept failed (%d)", sceNetInetGetErrno());
+                sceNetInetClose(ls);
+                ls = -1;
+                sceKernelDelayThread(2000 * 1000);
+                continue;
+            }
+            sceKernelDelayThread(100 * 1000);
+            continue;
+        }
+        if (nonblocking(cfd) < 0) {
+            sceNetInetClose(cfd);
+            continue;
+        }
         char ipbuf[32];
         snprintf(ipbuf, sizeof(ipbuf), "%s", inet_ntoa(cli.sin_addr));
         handleClient(cfd, ipbuf);
     }
 
-    close(ls);
+    if (ls >= 0) sceNetInetClose(ls);
     return 0;
 }
 
