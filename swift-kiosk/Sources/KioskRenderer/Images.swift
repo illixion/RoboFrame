@@ -190,14 +190,22 @@ final class TextSetter {
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
     ]
     /// A lighter face for large numerals (the weather temperature), as the
     /// web kiosk draws them thin. Falls back to the bold face.
     static let regularCandidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
     ]
-    static let emojiCandidates = ["/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"]
+    static let emojiCandidates = [
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    ]
 
     init() {
         path = Self.fontCandidates.first { FileManager.default.fileExists(atPath: $0) }

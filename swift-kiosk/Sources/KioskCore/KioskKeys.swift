@@ -65,6 +65,15 @@ extension KioskSession {
         case .character("r", true):
             onRefresh?()
             return "Refreshing…"
+        case .character("+", true), .character("=", true):
+            setTextZoom(config.textZoom + 10)
+            return "Text zoom \(config.textZoom) %"
+        case .character("-", true), .character("_", true):
+            setTextZoom(config.textZoom - 10)
+            return "Text zoom \(config.textZoom) %"
+        case .character("0", true):
+            setTextZoom(100)
+            return "Text zoom 100 %"
         case .enter:
             openMenu()
             return nil

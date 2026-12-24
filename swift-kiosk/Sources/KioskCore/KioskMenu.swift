@@ -33,7 +33,7 @@ public struct KioskMenuRow: Equatable, Sendable {
 enum KioskMenuItem: CaseIterable {
     case interval, transition, kenBurns
     case fit, blurBackground, brightness, bright, nightLight
-    case clock, seconds, date, sensors, weather, weatherDetails
+    case clock, seconds, date, sensors, weather, weatherDetails, textZoom
     case tagList, displaySync, reshuffle
     case restart, reset
 
@@ -64,6 +64,7 @@ enum KioskMenuItem: CaseIterable {
         case .sensors: "Sensors"
         case .weather: "Weather"
         case .weatherDetails: "Weather details"
+        case .textZoom: "Text zoom"
         case .tagList: "Tag list"
         case .displaySync: "Display sync"
         case .reshuffle: "Reshuffle the order"
@@ -187,6 +188,8 @@ extension KioskSession {
             update("weather", .bool(!config.showWeather)) { $0.showWeather.toggle() }
         case .weatherDetails:
             update("weatherDetails", .bool(!config.showWeatherDetails)) { $0.showWeatherDetails.toggle() }
+        case .textZoom:
+            setTextZoom(config.textZoom + step * 10)
         case .tagList:
             guard !tagLists.isEmpty else { return "No tag lists from the server" }
             let index = (currentList + step % tagLists.count + tagLists.count) % tagLists.count
@@ -211,6 +214,12 @@ extension KioskSession {
         update("brightness", .number(Double(level))) { $0.brightness = level }
     }
 
+    /// Overlay text zoom percentage, from the menu or Ctrl+/Ctrl-/Ctrl+0.
+    func setTextZoom(_ percent: Int) {
+        let level = KioskConfig.clampTextZoom(percent)
+        update("textZoom", .number(Double(level))) { $0.textZoom = level }
+    }
+
     private func value(of item: KioskMenuItem) -> String {
         func onOff(_ on: Bool) -> String { on ? "On" : "Off" }
         switch item {
@@ -229,6 +238,7 @@ extension KioskSession {
         case .sensors: return onOff(config.showSensors)
         case .weather: return onOff(config.showWeather)
         case .weatherDetails: return onOff(config.showWeatherDetails)
+        case .textZoom: return "\(config.textZoom) %"
         case .tagList:
             guard currentList < tagLists.count else { return tagLists.isEmpty ? "—" : "\(currentList)" }
             let tags = tagLists[currentList].joined(separator: " ")

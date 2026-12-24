@@ -66,6 +66,8 @@ public struct KioskConfig: Equatable, Sendable {
     /// The weather card's full panel (current measurements, hourly and daily
     /// rows, like Spatial Home's) rather than conditions and one strip.
     public var showWeatherDetails: Bool
+    /// Overlay text zoom percentage, 50-250 % (100 % default).
+    public var textZoom: Int
     /// `bright` follows this clock window as well (the web kiosk's night light).
     public var nightLight: KioskNightLight?
     /// Where the menu's choices are saved; nil keeps them for this run only.
@@ -105,6 +107,7 @@ public struct KioskConfig: Equatable, Sendable {
         showSensors: Bool = true,
         showWeather: Bool = true,
         showWeatherDetails: Bool = true,
+        textZoom: Int = 100,
         nightLight: KioskNightLight? = nil,
         settingsPath: String? = nil
     ) {
@@ -134,11 +137,13 @@ public struct KioskConfig: Equatable, Sendable {
         self.showSensors = showSensors
         self.showWeather = showWeather
         self.showWeatherDetails = showWeatherDetails
+        self.textZoom = Self.clampTextZoom(textZoom)
         self.nightLight = nightLight
         self.settingsPath = settingsPath
     }
 
     static func clampBrightness(_ value: Int) -> Int { min(100, max(10, value)) }
+    static func clampTextZoom(_ value: Int) -> Int { min(250, max(50, value)) }
 
     /// `roboframe.secrets.json`, the config's shape holding its tokens:
     /// ROBOFRAME_SECRETS, else beside the config file or beside the file it
@@ -243,6 +248,7 @@ public struct KioskConfig: Equatable, Sendable {
             showSensors: setting("sensors", env: "SENSORS")?.bool ?? true,
             showWeather: setting("weather", env: "WEATHER")?.bool ?? true,
             showWeatherDetails: setting("weatherDetails", env: "WEATHER_DETAILS")?.bool ?? true,
+            textZoom: setting("textZoom", env: "TEXT_ZOOM")?.int ?? 100,
             nightLight: KioskNightLight(
                 start: setting("nightLightStart", env: "NIGHT_LIGHT_START")?.string,
                 end: setting("nightLightEnd", env: "NIGHT_LIGHT_END")?.string
