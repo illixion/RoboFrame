@@ -305,10 +305,14 @@ static int cameraThread(SceSize args, void *argp) {
 }
 
 void cameraStart(const volatile int *running_flag) {
+    static int started = 0;
     if (!cfg.cam_enabled) {
-        snprintf(g_cam_status.state, sizeof(g_cam_status.state), "disabled by config");
+        if (!started)
+            snprintf(g_cam_status.state, sizeof(g_cam_status.state), "disabled by config");
         return;
     }
+    if (started) return;
+    started = 1;
     g_running = running_flag;
     SceUID th = sceKernelCreateThread("camera", cameraThread, 0x2A,
                                       0x10000, PSP_THREAD_ATTR_USER, 0);

@@ -681,9 +681,15 @@ static int decodeGif(Slot *slot, const unsigned char *buf, int len) {
     if (nframes < 1) nframes = 1;
 
     slotFreeAnim(slot);
-    unsigned char *anim = malloc((size_t)nframes * frame_bytes);
-    unsigned int *delays = malloc(nframes * sizeof(unsigned int));
-    unsigned int *canvas = malloc(frame_bytes);
+    unsigned char *anim = NULL;
+    while (nframes >= 1) {
+        anim = malloc((size_t)nframes * frame_bytes);
+        if (anim) break;
+        if (nframes == 1) break;
+        nframes /= 2;
+    }
+    unsigned int *delays = anim ? malloc(nframes * sizeof(unsigned int)) : NULL;
+    unsigned int *canvas = anim ? malloc(frame_bytes) : NULL;
     if (!anim || !delays || !canvas) {
         free(anim); free(delays); free(canvas);
         DGifCloseFile(gif, &gerr);
@@ -1236,6 +1242,7 @@ static void applySettingDelta(int idx, int dir) {
         break;
     case 9: /* Camera Motion */
         cfg.cam_enabled = !cfg.cam_enabled;
+        if (cfg.cam_enabled) cameraStart(&g_running);
         break;
     case 10: /* Cam Pixel Thresh */
         cfg.cam_pixel_thresh += dir * 2;
@@ -1371,6 +1378,14 @@ static void updateWifiTelemetry(void) {
         g_wifi_channel = (int)info.channel;
 }
 
+static void applyWlanLowPower(void) {
+    if (!g_hw_display) return;
+    int txrc = kdispWlanSetTxPower(0);
+    int psrc = kdispWlanSetPsMode(1, 1);
+    netdbgLog("wifi: low-power tx=0(3dBm) rc=0x%X psm=1,1 rc=0x%X",
+              (unsigned)txrc, (unsigned)psrc);
+}
+
 static int wifiEnsureConnected(void) {
     int state = 0;
     if (g_net_modules == 6 &&
@@ -1381,6 +1396,7 @@ static int wifiEnsureConnected(void) {
                 snprintf(g_local_ip, sizeof(g_local_ip), "%s", info.ip);
             sceRtcGetCurrentTick(&g_wifi_up_tick);
             g_net_ready = 1;
+            applyWlanLowPower();
         }
         updateWifiTelemetry();
         return 0;
@@ -1420,6 +1436,7 @@ static int wifiEnsureConnected(void) {
     sceRtcGetCurrentTick(&g_wifi_up_tick);
     updateWifiTelemetry();
     g_net_ready = 1;
+    applyWlanLowPower();
     return 0;
 }
 
@@ -1431,6 +1448,8 @@ static int fetchThread(SceSize args, void *argp) {
     if (!g_running) return 0;
 
     int unsupported_streak = 0;
+    long fail_id = -1;
+    int fail_streak = 0;
     int wifi_check_ticks = 0;
     while (g_running) {
         if (++wifi_check_ticks >= 40) { /* ~2 s at 50 ms idle sleep */
@@ -1455,7 +1474,11 @@ static int fetchThread(SceSize args, void *argp) {
             g_req_replay = 0;
             g_want_next = 0;
             g_incoming = 1;
-        } else if (frc == -2) {
+            fail_id = -1;
+            fail_streak = 0;
+        } else if (frc == -2 || (want_id >= 0 && g_ws_up && want_id == fail_id && ++fail_streak >= 2)) {
+            fail_id = -1;
+            fail_streak = 0;
             g_req_id = -1;
             g_req_replay = 0;
             if (want_id >= 0 && g_ws_up) {
@@ -1477,6 +1500,9 @@ static int fetchThread(SceSize args, void *argp) {
             }
             continue;
         } else {
+            if (want_id >= 0) {
+                if (want_id != fail_id) { fail_id = want_id; fail_streak = 1; }
+            }
             sceKernelDelayThread(5 * 1000 * 1000);
         }
         unsupported_streak = 0;
