@@ -128,18 +128,199 @@ static int allowedUploadName(const char *name) {
            !strcmp(name, "alarms.cfg");
 }
 
-/* Receive `put <filename> <size>` followed immediately by <size> raw bytes.
- * Writes to <filename>.tmp, verifies exact length, then renames into place. */
-static void handleUpload(const char *args) {
-    char name[64] = "";
-    long size = 0;
-    if (sscanf(args, "%63s %ld", name, &size) != 2 || size <= 0 ||
-        size > 8 * 1024 * 1024 || !allowedUploadName(name)) {
-        const char *err = "ERR usage: put <EBOOT.PBP|kdisp.prx|config.txt|alarms.cfg> <bytes>\n";
+/* Validate a path strictly under ms0:/ (rejects flash0:/, host0:/, traversal,
+ * control chars). When allow_root is 0, refuses bare "ms0:/". */
+static int safeMs0Path(const char *in, char *out, size_t cap, int allow_root) {
+    if (!in || strncmp(in, "ms0:/", 5) != 0) return -1;
+    size_t len = strlen(in);
+    while (len > 5 && in[len - 1] == '/') len--;
+    if (!allow_root && len == 5) return -1;
+    if (len == 0 || len >= cap) return -1;
+
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x20 || c == 0x7f) return -1;
+    }
+
+    const char *p = in + 5;
+    const char *end = in + len;
+    while (p < end) {
+        const char *slash = p;
+        while (slash < end && *slash != '/') slash++;
+        size_t seg = (size_t)(slash - p);
+        if (seg == 2 && p[0] == '.' && p[1] == '.') return -1;
+        p = slash < end ? slash + 1 : end;
+    }
+
+    memcpy(out, in, len);
+    out[len] = 0;
+    return 0;
+}
+
+static void handleLs(const char *args) {
+    char path[256];
+    const char *target = (args && args[0]) ? args : "ms0:/";
+    if (safeMs0Path(target, path, sizeof(path), 1) != 0) {
+        const char *err = "ERR path must be under ms0:/ without '..'\n";
         sessSend(err, (int)strlen(err));
         return;
     }
-    char tmp[80];
+    SceUID dfd = sceIoDopen(path);
+    if (dfd < 0) {
+        char err[96];
+        int n = snprintf(err, sizeof(err), "ERR dopen failed (0x%08X)\n", (unsigned)dfd);
+        sessSend(err, n);
+        return;
+    }
+    SceIoDirent ent;
+    memset(&ent, 0, sizeof(ent));
+    while (sceIoDread(dfd, &ent) > 0) {
+        if (!strcmp(ent.d_name, ".") || !strcmp(ent.d_name, "..")) {
+            memset(&ent, 0, sizeof(ent));
+            continue;
+        }
+        int is_dir = FIO_S_ISDIR(ent.d_stat.st_mode);
+        char line[320];
+        int n = snprintf(line, sizeof(line), "%c %lld %s\n",
+                         is_dir ? 'd' : 'f',
+                         is_dir ? 0LL : (long long)ent.d_stat.st_size,
+                         ent.d_name);
+        if (sessSend(line, n) != 0) break;
+        memset(&ent, 0, sizeof(ent));
+    }
+    sceIoDclose(dfd);
+    const char *end = "END\n";
+    sessSend(end, (int)strlen(end));
+}
+
+static void handleGet(const char *args) {
+    char path[256];
+    if (safeMs0Path(args, path, sizeof(path), 0) != 0) {
+        const char *err = "ERR usage: get <ms0:/path>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (fd < 0) {
+        char err[96];
+        int n = snprintf(err, sizeof(err), "ERR open failed (0x%08X)\n", (unsigned)fd);
+        sessSend(err, n);
+        return;
+    }
+    SceOff size = sceIoLseek(fd, 0, PSP_SEEK_END);
+    sceIoLseek(fd, 0, PSP_SEEK_SET);
+    if (size < 0 || size > 32 * 1024 * 1024) {
+        sceIoClose(fd);
+        const char *err = "ERR invalid size (max 32 MB)\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    char head[64];
+    int hn = snprintf(head, sizeof(head), "DATA %lld\n", (long long)size);
+    if (sessSend(head, hn) != 0) {
+        sceIoClose(fd);
+        return;
+    }
+    unsigned char chunk[4096];
+    SceOff rem = size;
+    while (rem > 0) {
+        int want = rem > (SceOff)sizeof(chunk) ? (int)sizeof(chunk) : (int)rem;
+        int got = sceIoRead(fd, chunk, (SceSize)want);
+        if (got <= 0) break;
+        if (sessSend(chunk, got) != 0) break;
+        rem -= got;
+    }
+    sceIoClose(fd);
+}
+
+static void handleRm(const char *args) {
+    char path[256];
+    if (safeMs0Path(args, path, sizeof(path), 0) != 0) {
+        const char *err = "ERR usage: rm <ms0:/path>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    int rc = sceIoRemove(path);
+    if (rc < 0) rc = sceIoRmdir(path);
+    if (rc < 0) {
+        char err[96];
+        int n = snprintf(err, sizeof(err), "ERR rm failed (0x%08X)\n", (unsigned)rc);
+        sessSend(err, n);
+        return;
+    }
+    const char *ok = "OK removed\n";
+    sessSend(ok, (int)strlen(ok));
+    netdbgLog("netdbg: removed %s", path);
+}
+
+static void handleMkdir(const char *args) {
+    char path[256];
+    if (safeMs0Path(args, path, sizeof(path), 0) != 0) {
+        const char *err = "ERR usage: mkdir <ms0:/path>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    int rc = sceIoMkdir(path, 0777);
+    if (rc < 0) {
+        char err[96];
+        int n = snprintf(err, sizeof(err), "ERR mkdir failed (0x%08X)\n", (unsigned)rc);
+        sessSend(err, n);
+        return;
+    }
+    const char *ok = "OK created\n";
+    sessSend(ok, (int)strlen(ok));
+    netdbgLog("netdbg: mkdir %s", path);
+}
+
+static void handleMv(const char *args) {
+    char raw_src[256] = "", raw_dst[256] = "";
+    char src[256], dst[256];
+    if (sscanf(args, "%255s %255s", raw_src, raw_dst) != 2 ||
+        safeMs0Path(raw_src, src, sizeof(src), 0) != 0 ||
+        safeMs0Path(raw_dst, dst, sizeof(dst), 0) != 0) {
+        const char *err = "ERR usage: mv <ms0:/src> <ms0:/dst>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    int rc = sceIoRename(src, dst);
+    if (rc < 0) {
+        char err[96];
+        int n = snprintf(err, sizeof(err), "ERR mv failed (0x%08X)\n", (unsigned)rc);
+        sessSend(err, n);
+        return;
+    }
+    const char *ok = "OK moved\n";
+    sessSend(ok, (int)strlen(ok));
+    netdbgLog("netdbg: mv %s -> %s", src, dst);
+}
+
+/* Receive `put <filename|ms0:/path> <size>` followed immediately by <size> raw bytes.
+ * Writes to <path>.tmp, verifies exact length, then renames into place. */
+static void handleUpload(const char *args) {
+    char raw_name[256] = "";
+    char name[256] = "";
+    long size = 0;
+    if (sscanf(args, "%255s %ld", raw_name, &size) != 2 || size <= 0) {
+        const char *err = "ERR usage: put <EBOOT.PBP|kdisp.prx|config.txt|alarms.cfg|ms0:/path> <bytes>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    long max_size = 8 * 1024 * 1024;
+    if (allowedUploadName(raw_name)) {
+        snprintf(name, sizeof(name), "%s", raw_name);
+    } else if (safeMs0Path(raw_name, name, sizeof(name), 0) == 0) {
+        max_size = 32 * 1024 * 1024;
+    } else {
+        const char *err = "ERR usage: put <EBOOT.PBP|kdisp.prx|config.txt|alarms.cfg|ms0:/path> <bytes>\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    if (size > max_size) {
+        const char *err = "ERR file too large\n";
+        sessSend(err, (int)strlen(err));
+        return;
+    }
+    char tmp[264];
     snprintf(tmp, sizeof(tmp), "%s.tmp", name);
     FILE *f = fopen(tmp, "wb");
     if (!f) {
@@ -250,6 +431,24 @@ static void handleClient(int fd, const char *peer_ip) {
             const char *bye = "bye\n";
             sessSend(bye, (int)strlen(bye));
             break;
+        } else if (!strcmp(line, "ls")) {
+            g_quiet = 1;
+            handleLs("ms0:/");
+            g_quiet = 0;
+        } else if (!strncmp(line, "ls ", 3)) {
+            g_quiet = 1;
+            handleLs(line + 3);
+            g_quiet = 0;
+        } else if (!strncmp(line, "get ", 4)) {
+            g_quiet = 1;
+            handleGet(line + 4);
+            g_quiet = 0;
+        } else if (!strncmp(line, "rm ", 3)) {
+            handleRm(line + 3);
+        } else if (!strncmp(line, "mkdir ", 6)) {
+            handleMkdir(line + 6);
+        } else if (!strncmp(line, "mv ", 3)) {
+            handleMv(line + 3);
         } else if (!strncmp(line, "put ", 4)) {
             g_quiet = 1;
             handleUpload(line + 4);

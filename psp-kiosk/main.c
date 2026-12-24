@@ -1506,7 +1506,11 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
                  "  weather           - print current weather\n"
                  "  time              - print synced clock status\n"
                  "  ui slideshow|weather|alarms\n"
-                 "  put <file> <size> - upload EBOOT.PBP/kdisp.prx/config.txt\n"
+                 "  ls [ms0:/path]    - list directory on memory card\n"
+                 "  get <ms0:/path>   - download file from memory card\n"
+                 "  put <file> <size> - upload app file or ms0:/path (max 32 MB)\n"
+                 "  rm|mkdir <ms0:/>  - delete file/dir or create dir\n"
+                 "  mv <src> <dst>    - rename/move under ms0:/\n"
                  "  relaunch | quit\n");
     } else if (!strcmp(cmd, "status")) {
         int hwb = g_hw_display ? kdispGetBrightness() : -1;
