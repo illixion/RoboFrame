@@ -14,6 +14,7 @@
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
 #include <pspnet_resolver.h>
+#include <pspwlan.h>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -42,6 +43,7 @@
 #include "camera.h"
 #include "audio.h"
 #include "ui.h"
+#include "wifi_select.h"
 
 /* kdisp.prx syscall exports (weak import — only call when g_hw_display). */
 int kdispSetDisplay(int on);
@@ -245,6 +247,11 @@ static char g_local_ip[32] = "unknown";
 static volatile int g_wifi_strength = 0;
 static volatile int g_wifi_channel = 0;
 static u64 g_wifi_up_tick = 0;
+static WifiSel g_wifi;
+static int g_net_modules = 0;
+static int g_wifi_rounds = 0;
+static volatile unsigned int g_apctl_error = 0;
+static int g_apctl_handler_added = 0;
 
 /* Outgoing WS message queue (thread-safe SPSC-style ring). */
 #define OUTQ_N 12
@@ -280,57 +287,177 @@ static unsigned int parseHexColorABGR(const char *hex) {
 
 /* ------------------------------------------------------------------- net */
 
+/* What sceUtilityLoadNetModule returns when a module is already loaded.
+ * 0x80110802 was observed on PSP-1000 6.60 alongside 0x80110F02. */
+static int netModuleAlreadyLoaded(int rc) {
+    return rc == (int)0x80110F02 || rc == (int)0x80110802;
+}
+
+static void apctlEventHandler(int was, int is, int event, int error, void *arg) {
+    (void)was; (void)is; (void)event; (void)arg;
+    if (error) g_apctl_error = (unsigned int)error;
+}
+
+static void netDown(void) {
+    if (g_net_modules == 6) {
+        sceNetApctlDisconnect();
+        sceKernelDelayThread(200 * 1000);
+        sceNetApctlTerm();
+    }
+    if (g_net_modules >= 5) sceNetResolverTerm();
+    if (g_net_modules >= 4) sceNetInetTerm();
+    if (g_net_modules >= 3) sceNetTerm();
+    g_net_modules = 0;
+    g_apctl_handler_added = 0;
+}
+
+static int netLoadModule(int id) {
+    int rc = -1;
+    for (int try = 0; try < 5; try++) {
+        rc = sceUtilityLoadNetModule(id);
+        if (rc >= 0 || netModuleAlreadyLoaded(rc)) return 0;
+        sceKernelDelayThread(400 * 1000);
+    }
+    return rc;
+}
+
+static int netStepInit(int step_idx, const char **step) {
+    switch (step_idx) {
+    case 0: *step = "utility common"; return netLoadModule(PSP_NET_MODULE_COMMON);
+    case 1: *step = "utility inet";   return netLoadModule(PSP_NET_MODULE_INET);
+    case 2: *step = "sceNetInit";     return sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024);
+    case 3: *step = "sceNetInetInit"; return sceNetInetInit();
+    case 4: *step = "sceNetResolverInit"; return sceNetResolverInit();
+    default: *step = "sceNetApctlInit";   return sceNetApctlInit(0x8000, 48);
+    }
+}
+
 static int netInitOnce(const char **step) {
-    int rc;
     int tz = 0;
     sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_TIMEZONE, &tz);
     sceKernelVolatileMemUnlock(0);
-    *step = "utility common";
-    for (int try = 0; try < 5; try++) {
-        rc = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
-        if (rc >= 0 || rc == (int)0x80110F02) break;
-        sceKernelDelayThread(400 * 1000);
+    for (int rc; g_net_modules < 6; g_net_modules++) {
+        if ((rc = netStepInit(g_net_modules, step)) < 0) {
+            netdbgLog("wifi: net init failed at %s (0x%08X)", *step, (unsigned)rc);
+            netDown();
+            return rc;
+        }
     }
-    if (rc < 0 && rc != (int)0x80110F02) return rc;
-    *step = "utility inet";
-    for (int try = 0; try < 5; try++) {
-        rc = sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
-        if (rc >= 0 || rc == (int)0x80110F02) break;
-        sceKernelDelayThread(400 * 1000);
+    if (!g_apctl_handler_added) {
+        sceNetApctlAddHandler(apctlEventHandler, NULL);
+        g_apctl_handler_added = 1;
     }
-    if (rc < 0 && rc != (int)0x80110F02) return rc;
-    *step = "sceNetInit";
-    if ((rc = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0) return rc;
-    *step = "sceNetInetInit";
-    if ((rc = sceNetInetInit()) < 0) return rc;
-    *step = "sceNetApctlInit";
-    if ((rc = sceNetApctlInit(0x8000, 48)) < 0) return rc;
     return 0;
 }
 
-static int wifiConnect(void) {
-    int rc = sceNetApctlConnect(cfg.wifi_profile);
-    if (rc < 0) return rc;
+/* Enumerate saved infrastructure profiles without reading keys or passwords. */
+static void wifiRefreshSaved(void) {
+    static WifiSaved all[WIFI_SEL_MOST];
+    int n = 0;
+    memset(all, 0, sizeof(all));
+    for (int i = 1; i <= 32 && n < WIFI_SEL_MOST; i++) {
+        netData name, network, kind;
+        if (sceUtilityCheckNetParam(i) < 0) continue;
+        memset(&name, 0, sizeof(name));
+        memset(&network, 0, sizeof(network));
+        memset(&kind, 0, sizeof(kind));
+        sceUtilityGetNetParam(i, PSP_NETPARAM_NAME, &name);
+        sceUtilityGetNetParam(i, PSP_NETPARAM_SSID, &network);
+        sceUtilityGetNetParam(i, PSP_NETPARAM_SECURE, &kind);
+        name.asString[sizeof(name.asString) - 1] = 0;
+        network.asString[sizeof(network.asString) - 1] = 0;
+        all[n].number = i;
+        all[n].kind = (int)kind.asUint;
+        wifiSelCleanText(name.asString, all[n].name, sizeof(all[n].name));
+        wifiSelCleanText(network.asString, all[n].network, sizeof(all[n].network));
+        netdbgLog("wifi: saved slot %d (kind=%d)", i, all[n].kind);
+        n++;
+    }
+    wifiSelSetList(&g_wifi, all, n);
+    if (!n) netdbgLog("wifi: no saved profiles found");
+}
+
+static int wifiConnectSlot(int idx) {
+    int number = g_wifi.saved[idx].number;
+    g_apctl_error = 0;
+    int furthest = 0;
+    wifiSelTry(&g_wifi, idx);
+    int rc = sceNetApctlConnect(number);
+    if (rc < 0) {
+        int sw = sceWlanGetSwitchState();
+        WifiWhy why = wifiSelWhy(0, (unsigned)rc, sw);
+        wifiSelFailed(&g_wifi, why);
+        netdbgLog("wifi: slot %d connect error 0x%08X (%s)",
+                  number, (unsigned)rc, wifiSelReason(why, g_wifi.saved[idx].kind != 0));
+        return rc;
+    }
     int last_state = -1;
     int tries = 0;
     while (g_running) {
         int state = 0;
-        if ((rc = sceNetApctlGetState(&state)) < 0) return rc;
+        if ((rc = sceNetApctlGetState(&state)) < 0) {
+            int sw = sceWlanGetSwitchState();
+            wifiSelFailed(&g_wifi, wifiSelWhy(furthest, (unsigned)rc, sw));
+            return rc;
+        }
+        if (state == PSP_NET_APCTL_STATE_GOT_IP) {
+            wifiSelUp(&g_wifi, idx);
+            g_wifi_rounds = 0;
+            return 0;
+        }
+        if (state == PSP_NET_APCTL_STATE_DISCONNECTED && last_state > 0) break;
         if (state != last_state) {
             char buf[64];
-            snprintf(buf, sizeof(buf), "wifi: state %d/4", state);
+            snprintf(buf, sizeof(buf), "wifi[%d]: state %d/4", number, state);
             setStatus(buf, 0);
             last_state = state;
         }
-        if (state == PSP_NET_APCTL_STATE_GOT_IP) return 0;
-        if (tries++ >= 200) { /* 20 s timeout — retry cleanly */
-            sceNetApctlDisconnect();
-            sceKernelDelayThread(500 * 1000);
-            return -1;
-        }
+        furthest = wifiSelFurther(furthest, state);
+        int max_tries = (sceWlanGetSwitchState() || furthest) ? 200 : 80;
+        if (tries++ >= max_tries) break;
         sceKernelDelayThread(100 * 1000);
     }
-    return -1;
+    int sw = sceWlanGetSwitchState();
+    unsigned err = g_apctl_error;
+    WifiWhy why = wifiSelWhy(furthest, err, sw);
+    wifiSelFailed(&g_wifi, why);
+    netdbgLog("wifi: slot %d failed at state %d err=0x%08X (%s)",
+              number, furthest, err, wifiSelReason(why, g_wifi.saved[idx].kind != 0));
+    sceNetApctlDisconnect();
+    sceKernelDelayThread(500 * 1000);
+    return err ? (int)err : -1;
+}
+
+static int wifiConnect(void) {
+    wifiRefreshSaved();
+    if (g_wifi.count == 0) {
+        setStatus("no saved WiFi profiles on PSP", 1);
+        return -1;
+    }
+    if (wifiSelHasOnlyProhibitedOpen(&g_wifi)) {
+        setStatus("refusing open WiFi (same SSID or multiple profiles)", 1);
+        netdbgLog("wifi: all %d saved profile(s) are prohibited open networks", g_wifi.count);
+        return -1;
+    }
+    int last_rc = -1;
+    int idx;
+    while (g_running && (idx = wifiSelNext(&g_wifi)) >= 0) {
+        int slot = g_wifi.saved[idx].number;
+        char msg[64];
+        snprintf(msg, sizeof(msg), "wifi: trying slot %d", slot);
+        setStatus(msg, 0);
+        int rc = wifiConnectSlot(idx);
+        if (rc == 0) return 0;
+        last_rc = rc;
+    }
+    wifiSelRoundReset(&g_wifi);
+    if (++g_wifi_rounds % 3 == 0 && g_running) {
+        const char *step = "?";
+        netdbgLog("wifi: resetting network stack after %d failed rounds", g_wifi_rounds);
+        netDown();
+        netInitOnce(&step);
+    }
+    return last_rc;
 }
 
 static char *findHeader(char *haystack, const char *needle) {
@@ -1243,7 +1370,8 @@ static void updateWifiTelemetry(void) {
 
 static int wifiEnsureConnected(void) {
     int state = 0;
-    if (sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP) {
+    if (g_net_modules == 6 &&
+        sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP) {
         if (!g_net_ready) {
             union SceNetApctlInfo info;
             if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
@@ -1260,8 +1388,15 @@ static int wifiEnsureConnected(void) {
     g_wifi_strength = 0;
     g_wifi_channel = 0;
     setToast("wifi: reconnecting", 1, 3000);
-    sceNetApctlDisconnect();
-    sceKernelDelayThread(800 * 1000);
+    if (g_net_modules < 6) {
+        const char *step = "?";
+        int irc = netInitOnce(&step);
+        if (irc < 0) return irc;
+    }
+    if (g_net_modules == 6) {
+        sceNetApctlDisconnect();
+        sceKernelDelayThread(800 * 1000);
+    }
 
     int rc = wifiConnect();
     if (rc < 0) {
@@ -1685,6 +1820,7 @@ int main(void) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
+    wifiSelInit(&g_wifi, cfg.wifi_profile);
     setStatus("loading net modules", 0);
     const char *step = "?";
     int net_ok = 0;
@@ -2182,11 +2318,7 @@ int main(void) {
     if (g_hw_display && !g_display_on) kdispSetDisplay(1);
     sceGuTerm();
     if (relaunch) {
-        sceNetApctlDisconnect();
-        sceKernelDelayThread(200 * 1000);
-        sceNetApctlTerm();
-        sceNetInetTerm();
-        sceNetTerm();
+        netDown();
         static char exec_path[] = "ms0:/PSP/GAME/pspkiosk/EBOOT.PBP";
         if (g_hw_display) kdispRelaunch(exec_path);
         struct SceKernelLoadExecParam param;

@@ -6,9 +6,10 @@ host=192.168.1.10
 port=3123
 token=CHANGE_ME
 
-# PSP saved-network profile index to connect with (Settings > Network
-# Settings > Infrastructure Mode; first saved connection = 1).
-wifi_profile=1
+# Preferred PSP saved-network profile slot (Settings > Network Settings >
+# Infrastructure Mode; 0 = auto-select, skipping open Wi-Fi when protected
+# networks exist or another profile shares the same SSID).
+wifi_profile=0
 
 # Seconds each image stays up, and crossfade duration.
 dwell_sec=20

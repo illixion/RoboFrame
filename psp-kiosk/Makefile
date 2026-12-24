@@ -1,6 +1,6 @@
 TARGET = pspkiosk
 OBJS = main.o ws.o config.o netdbg.o netdbg_sec.o crypto_core.o tls_client.o \
-       time_sync.o weather.o alarm.o camera.o audio.o ui.o kdisp_stub.o
+       time_sync.o weather.o alarm.o camera.o audio.o ui.o wifi_select.o kdisp_stub.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall
@@ -14,7 +14,7 @@ LDFLAGS =
 LIBS = -lintrafont -lturbojpeg -lgif -lmpg123 -lcjson \
        -lmbedtls -lmbedx509 -lmbedcrypto \
        -lpspgu -lpspgum -lpsprtc -lpsppower -lpspaudio \
-       -lpspusb -lpspusbcam -lpsputility -lm
+       -lpspusb -lpspusbcam -lpsputility -lpspwlan -lm
 
 EXTRA_TARGETS = EBOOT.PBP kdisp.prx
 PSP_EBOOT_TITLE = RoboFrame PSP Kiosk
