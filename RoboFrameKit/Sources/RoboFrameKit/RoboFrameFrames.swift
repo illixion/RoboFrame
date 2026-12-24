@@ -263,6 +263,7 @@ public enum RoboFrameFrames {
         if config.convert { payload["convert"] = true }
         if config.lowmem { payload["lowmem"] = true }
         if config.gif { payload["gif"] = true }
+        if let seconds = config.videoMaxSeconds, seconds > 0 { payload["videoMaxSeconds"] = seconds }
         return payload
     }
 }

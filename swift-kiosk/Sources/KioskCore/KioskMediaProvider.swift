@@ -72,6 +72,14 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
         config.bright = bright
     }
 
+    /// The most of one video this kiosk plays: what `videoURL` asks the server
+    /// to trim to, and what `slideshowConfig` tells it to dwell for at most.
+    /// Half as long again as the dwell, since the readiness barrier and a slow
+    /// start eat into it. Nil when clips are played whole.
+    public var videoMaxSeconds: Int? {
+        config.vcodec == "h264" && dwell > 0 ? Int((dwell * 1.5).rounded(.up)) : nil
+    }
+
     public func fetchMoreContent(_ request: RAVESlideshowFetchRequest) async throws -> [RAVESlideshowItem] {
         []
     }
@@ -118,14 +126,10 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
         if let vcodec = config.vcodec {
             options.vcodec = vcodec
             options.videoMaxHeight = config.videoMaxHeight
-            // Half as long again as the dwell: the readiness barrier and a
-            // slow start eat into it, and a wrap is what the repeat avoids.
-            // Match vmaxsec to the same budget so long clips stop encoding too.
-            if vcodec == "h264", dwell > 0 {
-                let budget = Int((dwell * 1.5).rounded(.up))
-                options.videoLoopFor = budget
-                options.videoMaxSeconds = budget
-            }
+            // A shorter clip is repeated to fill the budget, since a wrap is
+            // what the repeat avoids; a longer one stops encoding there.
+            options.videoLoopFor = videoMaxSeconds
+            options.videoMaxSeconds = videoMaxSeconds
         }
         return endpoint.mediaURL(postID: post.id, options: options)
     }

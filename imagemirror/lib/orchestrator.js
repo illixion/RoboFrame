@@ -698,6 +698,21 @@ function createOrchestrator({
         dbg(`channel ${channel.deviceId} waiting for first imageReady from {${Array.from(channel.expectedReady).join(',')}} for id=${channel.currentId}`);
     }
 
+    // The longest any of the channel's displays plays of one video: the largest
+    // `videoMaxSeconds` among the present sessions, or no cap (Infinity) as
+    // soon as one of them plays clips whole.
+    function videoCapMs(channel) {
+        const targets = broadcastTargets(channel);
+        const present = targets.filter(sessionPresent);
+        let cap = 0;
+        for (const key of present.length ? present : targets) {
+            const seconds = sessionsByKey.get(key)?.params?.videoMaxSeconds;
+            if (!(seconds > 0)) return Infinity;
+            cap = Math.max(cap, seconds * 1000);
+        }
+        return cap || Infinity;
+    }
+
     function promoteToDisplaying(channel) {
         stopReadyTimer(channel);
         channel.phase = 'displaying';
@@ -705,7 +720,10 @@ function createOrchestrator({
         // played through; a shorter video (or any image) dwells for the
         // configured interval. currentDurationMs is seeded from the indexed
         // duration in commitCurrent and can be raised by a client's imageReady.
-        const dwell = Math.max(MIN_INTERVAL_MS, channel.interval, channel.currentDurationMs || 0);
+        // Displays that all play a trimmed encode have nothing left to show
+        // past the cap, so the dwell doesn't wait out the rest of the clip.
+        const clipMs = Math.min(channel.currentDurationMs || 0, videoCapMs(channel));
+        const dwell = Math.max(MIN_INTERVAL_MS, channel.interval, clipMs);
         channel.dwellDeadline = Date.now() + dwell;
         scheduleDwell(channel);
     }
@@ -868,6 +886,7 @@ function createOrchestrator({
             convert: !!payload.convert,
             lowmem: !!payload.lowmem,
             gif: !!payload.gif,
+            videoMaxSeconds: numberOrNull(payload.videoMaxSeconds),
         };
         // Only treat ratio as "changed" if this is a re-register of an
         // existing session whose ratio is actually different. On first

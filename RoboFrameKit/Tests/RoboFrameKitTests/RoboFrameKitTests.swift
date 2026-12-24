@@ -193,6 +193,9 @@ struct RoboFrameEncodingTests {
         #expect(kiosk["width"] as? Int == 1920)
         #expect(kiosk["lowmem"] as? Bool == true)
         #expect(kiosk["gif"] == nil)
+        #expect(kiosk["videoMaxSeconds"] == nil)
+        let trimming = RoboFrameFrames.slideshowConfigPayload(RoboFrameSlideshowConfig(deviceId: "d", intervalMs: 10_000, videoMaxSeconds: 15))
+        #expect(trimming["videoMaxSeconds"] as? Int == 15)
     }
 }
 

@@ -835,6 +835,13 @@ class Kiosk:
     def _on_ws(self, msg):
         self.frame_q.put(msg)
 
+    def _video_max_seconds(self):
+        # The most of one video this kiosk plays: what /get is asked to trim
+        # to, and what slideshowConfig tells the server to dwell for at most.
+        if self.cfg["vcodec"] == "h264" and self.cfg["interval"] > 0:
+            return math.ceil((self.cfg["interval"] / 1000) * 1.5)
+        return None
+
     def _send_slideshow_config(self):
         w, h = self.size
         # Advertise the raw aspect ratio (width/height); the server expands it
@@ -855,6 +862,7 @@ class Kiosk:
                 "convert": True,
                 "lowmem": bool(self.cfg.get("lowmem", False)),
                 "modTags": self.cfg["mod_tags"],
+                "videoMaxSeconds": self._video_max_seconds(),
             },
         })
 
@@ -1388,8 +1396,9 @@ class Kiosk:
         if self.cfg["vcodec"]:
             params["vcodec"] = self.cfg["vcodec"]
             params["vmaxh"] = str(self.cfg["video_max_height"])
-            if self.cfg["vcodec"] == "h264" and self.cfg["interval"] > 0:
-                params["vmaxsec"] = str(math.ceil((self.cfg["interval"] / 1000) * 1.5))
+            max_seconds = self._video_max_seconds()
+            if max_seconds:
+                params["vmaxsec"] = str(max_seconds)
         return f"{self.cfg['http_base']}/get?{urllib.parse.urlencode(params)}"
 
     def _spawn_mpv_slideshow(self, url, ipc_path):

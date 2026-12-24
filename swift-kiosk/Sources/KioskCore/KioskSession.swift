@@ -479,7 +479,8 @@ public final class KioskSession {
             height: screen.height,
             bright: effectiveBright,
             convert: true,
-            lowmem: config.lowmem
+            lowmem: config.lowmem,
+            videoMaxSeconds: provider.videoMaxSeconds
         ))
     }
 

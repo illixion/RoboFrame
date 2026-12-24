@@ -330,6 +330,35 @@ test('indexed video duration seeds the dwell without any client durationMs repor
     assert.ok(ch.dwellDeadline - Date.now() <= 122000);
 });
 
+test('videoMaxSeconds caps the dwell at what a trimmed display can play', async (t) => {
+    const { orch } = harness({
+        pages: [{ results: [{ _id: 100, file_ext: 'webm', duration: 210 }, { _id: 101, file_ext: 'jpg' }], nextCursor: 0 }],
+    });
+    t.after(() => orch.close());
+    const ws = makeFakeWs();
+    orch.register(ws, { deviceId: 'screen1', interval: 10000, videoMaxSeconds: 15 });
+    await tick(); await tick(); await tick();
+    const ch = orch._channels.get('screen1');
+    orch.notifyImageReady(ws, ch.currentId, 210000);
+    const remaining = ch.dwellDeadline - Date.now();
+    assert.ok(remaining > 10000 && remaining <= 15000, `dwell is the cap, got ${remaining}`);
+});
+
+test('videoMaxSeconds is ignored while another display on the channel plays clips whole', async (t) => {
+    const { orch } = harness({
+        pages: [{ results: [{ _id: 100, file_ext: 'webm', duration: 210 }, { _id: 101, file_ext: 'jpg' }], nextCursor: 0 }],
+    });
+    t.after(() => orch.close());
+    const trimmed = makeFakeWs();
+    const whole = makeFakeWs();
+    orch.raw.register(trimmed, 'main', { deviceId: 'screen1', interval: 10000, videoMaxSeconds: 15 });
+    orch.raw.register(whole, 'main', { deviceId: 'screen1', interval: 10000 });
+    await tick(); await tick(); await tick();
+    const ch = orch._channels.get('screen1');
+    orch.raw.notifyImageReady(trimmed, 'main', ch.currentId);
+    assert.ok(ch.dwellDeadline - Date.now() > 200000);
+});
+
 test('a client durationMs still wins when it exceeds the indexed duration', async (t) => {
     // Cached replay: the player can read the true length and reports it. If
     // the index under-counted, the reported value must raise the dwell.

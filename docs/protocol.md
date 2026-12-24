@@ -130,6 +130,12 @@ Joins this session to the channel for `deviceId`. Send on every
 ```
 
 - `interval` is dwell time in ms (clamped to 2000–3600000).
+- `videoMaxSeconds` is optional. A client that asks `/get` to trim clips
+  (`vmaxsec`) sends the same number here, so the dwell for a video is
+  `max(interval, min(duration, videoMaxSeconds))` instead of waiting out a
+  clip the display has finished playing. The cap applies only when every
+  present session on the channel declares one (the largest wins); one session
+  that plays clips whole keeps the full length.
 - `modTags` is optional; when present, the orchestrator's first refill
   query already includes them — without that the initial query is
   discarded a few ms later when a separate `setModTags` arrives.
@@ -192,7 +198,8 @@ not on broadcast. See [View counting](#view-counting).
 The server also seeds the dwell from the video's **indexed** duration,
 delivered in the playback frame as `current.durationMs` (see the
 `playback` frame below). The effective dwell is the max of the indexed
-duration and every `durationMs` a session reports. A client should prefer
+duration and every `durationMs` a session reports, limited by
+`videoMaxSeconds` (see `slideshowConfig`). A client should prefer
 `current.durationMs` over demuxing the stream: a live-transcoded clip
 (`vcodec=h264` on a cache miss) arrives as a fragmented MP4 with no
 duration in its header, so a player querying its own demuxer sees 0 and

@@ -449,6 +449,10 @@ public struct RoboFrameSlideshowConfig: Equatable, Sendable {
     public var convert: Bool
     public var lowmem: Bool
     public var gif: Bool
+    /// The most of one video this session plays, for a display that asks
+    /// `/get` to trim clips (`vmaxsec`): the server's dwell stops there
+    /// instead of waiting out the whole clip. Nil plays clips whole.
+    public var videoMaxSeconds: Int?
 
     public init(
         deviceId: String,
@@ -460,7 +464,8 @@ public struct RoboFrameSlideshowConfig: Equatable, Sendable {
         bright: Bool = false,
         convert: Bool = false,
         lowmem: Bool = false,
-        gif: Bool = false
+        gif: Bool = false,
+        videoMaxSeconds: Int? = nil
     ) {
         self.deviceId = deviceId
         self.intervalMs = intervalMs
@@ -472,6 +477,7 @@ public struct RoboFrameSlideshowConfig: Equatable, Sendable {
         self.convert = convert
         self.lowmem = lowmem
         self.gif = gif
+        self.videoMaxSeconds = videoMaxSeconds
     }
 }
 
