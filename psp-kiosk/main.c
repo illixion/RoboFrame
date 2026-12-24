@@ -51,6 +51,9 @@ int kdispHasLcdPower(void);
 int kdispGetBrightness(void);
 int kdispSetBrightness(int level);
 int kdispRelaunch(const char *path);
+int kdispWlanInfo(char *out, int outlen);
+int kdispWlanSetTxPower(int level);
+int kdispWlanSetPsMode(int mode, int param);
 
 PSP_MODULE_INFO("RoboFramePSP", 0, 2, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -1534,6 +1537,33 @@ static void handleDebugCmd(const char *cmd, char *reply, int rlen) {
         snprintf(reply, rlen, "free=%d KB  max_block=%d KB\n",
                  sceKernelTotalFreeMemSize() / 1024,
                  sceKernelMaxFreeMemSize() / 1024);
+    } else if (!strcmp(cmd, "wlaninfo")) {
+        if (!g_hw_display) snprintf(reply, rlen, "ERR no kdisp\n");
+        else kdispWlanInfo(reply, rlen);
+    } else if (!strncmp(cmd, "wlan txpower ", 13)) {
+        if (!g_hw_display) snprintf(reply, rlen, "ERR no kdisp\n");
+        else {
+            int lvl = atoi(cmd + 13);
+            int rc = kdispWlanSetTxPower(lvl);
+            snprintf(reply, rlen, "wlan txpower level=%d (%d dBm) rc=0x%08X\n",
+                     lvl, lvl + 3, (unsigned)rc);
+        }
+    } else if (!strncmp(cmd, "wlan psm ", 9)) {
+        if (!g_hw_display) snprintf(reply, rlen, "ERR no kdisp\n");
+        else {
+            int mode = 0, param = 0;
+            sscanf(cmd + 9, "%d %d", &mode, &param);
+            int rc = kdispWlanSetPsMode(mode, param);
+            snprintf(reply, rlen, "wlan psm mode=%d param=%d rc=0x%08X\n",
+                     mode, param, (unsigned)rc);
+        }
+    } else if (!strcmp(cmd, "power")) {
+        snprintf(reply, rlen,
+                 "ac=%d chg=%d bat=%d%% volt=%dmV temp=%dC cpu=%dMHz bus=%dMHz\n",
+                 scePowerIsPowerOnline(), scePowerIsBatteryCharging(),
+                 scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(),
+                 scePowerGetBatteryTemp(), scePowerGetCpuClockFrequency(),
+                 scePowerGetBusClockFrequency());
     } else if (!strcmp(cmd, "cam")) {
         snprintf(reply, rlen,
                  "state=%s active=%d err=0x%08X frames=%lu pct=%d%% idle=%ds/%ds thresh=%d req=%d%%\n",

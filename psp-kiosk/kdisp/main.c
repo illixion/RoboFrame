@@ -17,6 +17,7 @@
 #include <pspsdk.h>
 #include <psploadcore.h>
 #include <pspdisplay_kernel.h>
+#include <stdio.h>
 #include <string.h>
 
 PSP_MODULE_INFO("kdisp", 0x1006, 1, 3);
@@ -132,9 +133,111 @@ int kdispRelaunch(const char *path) {
     return rc;
 }
 
+int kdispWlanInfo(char *out, int outlen) {
+    int k1 = pspSdkSetK1(0);
+    int n = 0;
+    SceModule *mod = sceKernelFindModuleByName("sceWlan_Driver");
+    if (!mod) {
+        n = snprintf(out, outlen, "sceWlan_Driver: not found\n");
+    } else {
+        n = snprintf(out, outlen,
+                     "sceWlan_Driver text=0x%08X size=0x%X data=0x%X bss=0x%X\n",
+                     (unsigned)mod->text_addr, (unsigned)mod->text_size,
+                     (unsigned)mod->data_size, (unsigned)mod->bss_size);
+        u8 *p = (u8 *)mod->ent_top;
+        u8 *end = p + mod->ent_size;
+        while (p < end && n < outlen - 32) {
+            SceLibraryEntryTable *ent = (SceLibraryEntryTable *)p;
+            if (ent->len == 0) break;
+            if (ent->libname) {
+                n += snprintf(out + n, outlen - n, "lib %s (%d):",
+                              ent->libname, ent->stubcount);
+                int total = ent->stubcount + ent->vstubcount;
+                u32 *table = (u32 *)ent->entrytable;
+                int i;
+                for (i = 0; i < ent->stubcount && n < outlen - 24; i++) {
+                    n += snprintf(out + n, outlen - n, " %08X@%X",
+                                  (unsigned)table[i],
+                                  (unsigned)(table[total + i] - mod->text_addr));
+                }
+                if (n < outlen - 2) { out[n++] = '\n'; out[n] = 0; }
+            }
+            p += ent->len * 4;
+        }
+    }
+    pspSdkSetK1(k1);
+    return n;
+}
+
+/* 6.60 sceWlan_Driver offsets (verified by text_size == 0x1925C):
+ *   text_addr + 0x192A0 -> g_wlan_mac; *(g_wlan_mac + 0x184) -> g_hal_ctx
+ *   text_addr + 0xCD5C  -> int wlanHalIoctl(void *hal_ctx, int cmd, void *arg)
+ *     cmd 261 (0x105): SET RF TX POWER — arg[1] = level 0..7 (3..10 dBm)
+ *     cmd 263 (0x107): SET PS_MODE     — u32 arg[2] = { enable, param }
+ *     cmd 264 (0x108): SET PS_MODE alt — u32 arg[1] = { mode (0->sub2, 1->sub3) }
+ */
+static int wlanHalIoctl660(int cmd, void *arg) {
+    SceModule *mod = sceKernelFindModuleByName("sceWlan_Driver");
+    if (!mod || mod->text_size != 0x1925C) return -1;
+    u32 *mac_ptr = (u32 *)(mod->text_addr + 0x192A0);
+    if (!*mac_ptr) return -2;
+    u32 hal_ctx = *(u32 *)(*mac_ptr + 0x184);
+    if (!hal_ctx) return -3;
+    int (*ioctl_fn)(u32, int, void *) = (int (*)(u32, int, void *))(mod->text_addr + 0xCD5C);
+    return ioctl_fn(hal_ctx, cmd, arg);
+}
+
+int kdispWlanSetTxPower(int level) {
+    int k1 = pspSdkSetK1(0);
+    if (level < 0) level = 0;
+    if (level > 7) level = 7;
+    u8 arg[8];
+    memset(arg, 0, sizeof(arg));
+    arg[1] = (u8)level;
+    int rc = wlanHalIoctl660(261, arg);
+    pspSdkSetK1(k1);
+    return rc;
+}
+
+int kdispWlanSetPsMode(int mode, int param) {
+    int k1 = pspSdkSetK1(0);
+    int rc;
+    if (mode == 0 || mode == 1) {
+        u32 arg[2] = { (u32)mode, (u32)param };
+        rc = wlanHalIoctl660(263, arg);
+    } else if (mode == 2 || mode == 3) {
+        u32 arg[1] = { (u32)(mode - 2) };
+        rc = wlanHalIoctl660(264, arg);
+    } else {
+        rc = -4;
+    }
+    pspSdkSetK1(k1);
+    return rc;
+}
+
+/* 6.60 sceWlan_Driver: ignore physical WLAN switch flaps.
+ * Patches sceSysconGetWlanSwitch stub (0x18360), sceWlanGetSwitchState (0x3C58),
+ * and the SYSCON switch-change callback (0x2A00: bnezl a0, 0x2a6c -> b 0x2a6c)
+ * so switch-OFF events never tear down the link. */
+static void wlanIgnoreSwitch660(void) {
+    SceModule *mod = sceKernelFindModuleByName("sceWlan_Driver");
+    if (!mod || mod->text_size != 0x1925C) return;
+    u32 base = mod->text_addr;
+    *(volatile u32 *)(base + 0x18360) = 0x03E00008; /* jr ra */
+    *(volatile u32 *)(base + 0x18364) = 0x24020001; /* li v0, 1 */
+    *(volatile u32 *)(base + 0x3C58)  = 0x03E00008; /* jr ra */
+    *(volatile u32 *)(base + 0x3C5C)  = 0x24020001; /* li v0, 1 */
+    *(volatile u32 *)(base + 0x2A00)  = 0x1000001A; /* b 0x2a6c (always ON path) */
+    u32 *mac_ptr = (u32 *)(base + 0x192A0);
+    if (*mac_ptr) *(volatile u32 *)(*mac_ptr + 0x1D0) = 1;
+    sceKernelDcacheWritebackAll();
+    sceKernelIcacheClearAll();
+}
+
 int module_start(SceSize args, void *argp) {
     g_loadExecVSHMs2 = findExport("SystemControl", "SystemCtrlForKernel",
                                   NID_LOADEXEC_VSH_MS2);
+    wlanIgnoreSwitch660();
     return 0;
 }
 
