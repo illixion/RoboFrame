@@ -190,7 +190,7 @@ static void handleClient(int fd, const char *peer_ip) {
         if (netdbgSecAccept(&g_sess, fd, g_psk) != 0) {
             netdbgLog("netdbg: auth/handshake failed from %s", peer_ip);
             netdbgSecFree(&g_sess);
-            close(fd);
+            sceNetInetClose(fd);
             /* Rate-limit failed auth attempts on the 333 MHz CPU */
             sceKernelDelayThread(1000 * 1000);
             return;
@@ -198,7 +198,7 @@ static void handleClient(int fd, const char *peer_ip) {
     } else if (g_allow_insecure) {
         netdbgSecPlain(&g_sess, fd);
     } else {
-        close(fd);
+        sceNetInetClose(fd);
         return;
     }
 
