@@ -158,6 +158,7 @@ public final class KioskRenderer {
     private var menuPageCount = 0
     private var menuTabStarts: [Int] = []
     private var lastMenuTap: TimeInterval = 0
+    private var lastFingerEvent: TimeInterval = -10
 
     private var dirty = true
     private var timer: DispatchSourceTimer?
@@ -173,6 +174,7 @@ public final class KioskRenderer {
         self.logger = logger
         SDL_SetHint("SDL_VIDEO_X11_FORCE_EGL", "1")
         SDL_SetHint("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0")
+        SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "0")
         guard SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) == 0 else { throw KioskRendererError.sdl("SDL_Init: \(Self.sdlError)") }
         TTF_Init()
         _ = IMG_Init(Int32(IMG_INIT_JPG.rawValue | IMG_INIT_PNG.rawValue))
@@ -979,6 +981,7 @@ public final class KioskRenderer {
                 if event.window.event == UInt8(SDL_WINDOWEVENT_SIZE_CHANGED.rawValue) { resized() }
                 dirty = true
             case SDL_FINGERDOWN.rawValue:
+                lastFingerEvent = now
                 if activeFingerId == nil {
                     let x = event.tfinger.x * Float(width)
                     let y = event.tfinger.y * Float(height)
@@ -991,6 +994,7 @@ public final class KioskRenderer {
                     }
                 }
             case SDL_FINGERMOTION.rawValue:
+                lastFingerEvent = now
                 if activeFingerId == event.tfinger.fingerId {
                     let x = event.tfinger.x * Float(width)
                     let y = event.tfinger.y * Float(height)
@@ -1001,6 +1005,7 @@ public final class KioskRenderer {
                     }
                 }
             case SDL_FINGERUP.rawValue:
+                lastFingerEvent = now
                 if activeFingerId == event.tfinger.fingerId, let start = touchStart {
                     let endX = event.tfinger.x * Float(width)
                     let endY = event.tfinger.y * Float(height)
@@ -1010,6 +1015,8 @@ public final class KioskRenderer {
                     if pressedHUDButton != nil { pressedHUDButton = nil; dirty = true }
                 }
             case SDL_MOUSEBUTTONDOWN.rawValue:
+                // X emulates a mouse from the touch panel too: the finger events already covered it.
+                if now - lastFingerEvent < 1.0 { break }
                 if event.button.which != UInt32(bitPattern: -1) { // ignore SDL_TOUCH_MOUSEID
                     let x = Float(event.button.x), y = Float(event.button.y)
                     touchStart = (x, y, now)
@@ -1019,11 +1026,15 @@ public final class KioskRenderer {
                     }
                 }
             case SDL_MOUSEMOTION.rawValue:
+                // X emulates a mouse from the touch panel too: the finger events already covered it.
+                if now - lastFingerEvent < 1.0 { break }
                 if event.motion.which != UInt32(bitPattern: -1), touchStart != nil, hudVisibleUntil > now, !session.isMenuOpen {
                     let hit = hudButtonIndex(atX: Float(event.motion.x), y: Float(event.motion.y))
                     if hit != pressedHUDButton { pressedHUDButton = hit; dirty = true }
                 }
             case SDL_MOUSEBUTTONUP.rawValue:
+                // X emulates a mouse from the touch panel too: the finger events already covered it.
+                if now - lastFingerEvent < 1.0 { break }
                 if event.button.which != UInt32(bitPattern: -1), let start = touchStart {
                     handlePointerUp(startX: start.x, startY: start.y, endX: Float(event.button.x), endY: Float(event.button.y))
                     touchStart = nil
@@ -1043,7 +1054,7 @@ public final class KioskRenderer {
         // The menu is tap-only: a drag or a burst from the touch driver must
         // never step a value, so nothing here repeats or scrolls.
         if session.isMenuOpen {
-            guard max(abs(dx), abs(dy)) < 24, now - lastMenuTap >= 0.25 else { return }
+            guard max(abs(dx), abs(dy)) < 24, now - lastMenuTap >= 0.4 else { return }
             lastMenuTap = now
             dirty = true
             guard let rect = menuRect else { session.closeMenu(); return }
@@ -1079,7 +1090,7 @@ public final class KioskRenderer {
             return
         }
         if abs(dy) >= swipeThreshold && abs(dy) > abs(dx) * 1.3 {
-            if dy < 0 { session.openMenu() } else { hudVisibleUntil = 0 }
+            if dy < 0 { session.openMenu(); lastMenuTap = now } else { hudVisibleUntil = 0 }
             dirty = true
             return
         }
@@ -1087,6 +1098,7 @@ public final class KioskRenderer {
         // HUD button tap
         if hudVisibleUntil > now, let index = hudButtonIndex(atX: endX, y: endY), index < hudButtons.count {
             hudButtons[index].action()
+            lastMenuTap = now
             hudVisibleUntil = now + 8
             lastHudToggle = now
             dirty = true
