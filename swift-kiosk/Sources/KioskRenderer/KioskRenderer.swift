@@ -151,6 +151,13 @@ public final class KioskRenderer {
     private var touchStart: (x: Float, y: Float, time: TimeInterval)?
     private var activeFingerId: SDL_FingerID?
     private var menuRect: PixelRect?
+    private var menuSheet: KioskMenuSheet?
+    private var menuScale: Float = 1
+    private var menuHasTabs = false
+    private var menuPageStart = 0
+    private var menuPageCount = 0
+    private var menuTabStarts: [Int] = []
+    private var lastMenuTap: TimeInterval = 0
 
     private var dirty = true
     private var timer: DispatchSourceTimer?
@@ -792,15 +799,47 @@ public final class KioskRenderer {
         }
 
         let rows = session.isMenuOpen ? session.menuRows : []
-        if rows != menuRows {
+        let sheet = session.isMenuOpen ? session.menuSheet : nil
+        if rows != menuRows || sheet != menuSheet {
             menuRows = rows
-            menuTexture = rows.isEmpty ? nil : text.menu(
-                title: "Settings",
-                subtitle: "\(session.config.deviceId) · \(width)×\(height)",
-                rows: rows,
-                footer: "↑↓ or 2 8 move   ←→ or 4 6 change   5 or Enter select   M or 0 close",
-                scale: Double(min(fontScale, Float(height) / Float(max(1, menuNaturalHeight(rows: rows))) * 0.94))
-            )?.texture()
+            menuSheet = sheet
+            if rows.isEmpty {
+                menuTexture = nil
+            } else {
+                typealias G = TextSetter.MenuGeometry
+                let subtitle = "\(session.config.deviceId) · \(width)×\(height)"
+                func fit(_ count: Int, tabs: Bool) -> Double {
+                    let natural = Float(G.height(rows: count, hasTabs: tabs))
+                    return Double(min(fontScale, Float(height) / natural * 0.94, Float(width) / Float(G.width) * 0.96))
+                }
+                if let sheet {
+                    let options = sheet.options.enumerated().map { i, label in
+                        KioskMenuRow(section: nil, label: label, value: i == sheet.current ? "✓" : "", isSelected: i == sheet.selection, isChoice: false)
+                    }
+                    menuHasTabs = false
+                    menuPageStart = 0
+                    menuPageCount = options.count
+                    menuScale = Float(fit(options.count, tabs: false))
+                    menuTexture = text.menu(title: sheet.title, subtitle: subtitle, rows: options,
+                                            footer: "Tap an option · tap outside to cancel", scale: Double(menuScale))?.texture()
+                } else {
+                    menuTabStarts = rows.indices.filter { rows[$0].section != nil }
+                    if menuTabStarts.isEmpty { menuTabStarts = [0] }
+                    let selected = rows.firstIndex(where: \.isSelected) ?? 0
+                    let tab = menuTabStarts.lastIndex(where: { $0 <= selected }) ?? 0
+                    let start = menuTabStarts[tab]
+                    let end = tab + 1 < menuTabStarts.count ? menuTabStarts[tab + 1] : rows.count
+                    let ends = menuTabStarts.indices.map { ($0 + 1 < menuTabStarts.count ? menuTabStarts[$0 + 1] : rows.count) - menuTabStarts[$0] }
+                    menuHasTabs = true
+                    menuPageStart = start
+                    menuPageCount = end - start
+                    menuScale = Float(fit(ends.max() ?? 1, tabs: true))
+                    menuTexture = text.menu(title: "Settings", subtitle: subtitle,
+                                            tabs: menuTabStarts.map { rows[$0].section ?? "" }, activeTab: tab,
+                                            rows: Array(rows[start..<end]),
+                                            footer: "Tap a row · ↑↓ move · ←→ change · M close", scale: Double(menuScale))?.texture()
+                }
+            }
             dirty = true
         }
 
@@ -817,11 +856,6 @@ public final class KioskRenderer {
             }
             dirty = true
         }
-    }
-
-    /// The menu's height at 1080p scale 1, to shrink it on a short screen.
-    private func menuNaturalHeight(rows: [KioskMenuRow]) -> Int {
-        36 * 2 + 64 + rows.reduce(0) { $0 + 46 + ($1.section != nil ? 44 : 0) } + 56
     }
 
     private func drawOverlay() {
@@ -1006,44 +1040,46 @@ public final class KioskRenderer {
         let dy = endY - startY
         let swipeThreshold = max(50, Float(width) * 0.08)
 
-        if abs(dx) >= swipeThreshold && abs(dx) > abs(dy) * 1.3 {
-            if session.isMenuOpen {
-                session.handleKey(dx < 0 ? .left : .right)
-            } else {
-                session.handleKey(dx < 0 ? .right : .left)
+        // The menu is tap-only: a drag or a burst from the touch driver must
+        // never step a value, so nothing here repeats or scrolls.
+        if session.isMenuOpen {
+            guard max(abs(dx), abs(dy)) < 24, now - lastMenuTap >= 0.25 else { return }
+            lastMenuTap = now
+            dirty = true
+            guard let rect = menuRect else { session.closeMenu(); return }
+            let inside = endX >= rect.x && endX <= rect.x + rect.width && endY >= rect.y && endY <= rect.y + rect.height
+            let s = menuScale
+            typealias G = TextSetter.MenuGeometry
+            let rowsTop = rect.y + Float(G.padding + G.titleH + (menuHasTabs ? G.tabH + 12 : 0)) * s
+            let tabsTop = rect.y + Float(G.padding + G.titleH) * s
+            let rowIndex = Int(((endY - rowsTop) / (Float(G.rowH) * s)).rounded(.down))
+            let onRow = endY >= rowsTop && rowIndex >= 0 && rowIndex < menuPageCount
+            if menuSheet != nil {
+                session.menuSheetTap(option: inside && onRow ? rowIndex : nil)
+            } else if !inside {
+                session.closeMenu()
+            } else if menuHasTabs, endY >= tabsTop, endY < tabsTop + Float(G.tabH) * s {
+                let inner = rect.width - Float(2 * G.padding) * s
+                let tab = Int(((endX - rect.x - Float(G.padding) * s) / inner * Float(menuTabStarts.count)).rounded(.down))
+                if menuTabStarts.indices.contains(tab) {
+                    // Select the tab's first row; the next frame shows its page.
+                    session.menuSelect(row: menuTabStarts[tab])
+                }
+            } else if onRow {
+                session.menuTap(row: menuPageStart + rowIndex)
+            } else if endY > rect.y + rect.height - Float(G.footerH) * s {
+                session.closeMenu()
             }
+            return
+        }
+
+        if abs(dx) >= swipeThreshold && abs(dx) > abs(dy) * 1.3 {
+            session.handleKey(dx < 0 ? .right : .left)
             dirty = true
             return
         }
         if abs(dy) >= swipeThreshold && abs(dy) > abs(dx) * 1.3 {
-            if dy < 0 {
-                if !session.isMenuOpen { session.openMenu() }
-            } else {
-                if session.isMenuOpen { session.closeMenu() } else { hudVisibleUntil = 0 }
-            }
-            dirty = true
-            return
-        }
-
-        // Menu tap interaction: outside closes, left half decrements, right half increments
-        if session.isMenuOpen {
-            guard let rect = menuRect else { session.closeMenu(); dirty = true; return }
-            let inside = endX >= rect.x && endX <= rect.x + rect.width && endY >= rect.y && endY <= rect.y + rect.height
-            if !inside {
-                session.closeMenu()
-                dirty = true
-                return
-            }
-            // Adjust currently selected row or select tapped row by vertical position
-            let headerFrac: Float = 0.10
-            let footerFrac: Float = 0.07
-            let relY = (endY - rect.y) / rect.height
-            if relY >= 1 - footerFrac {
-                session.closeMenu()
-            } else if relY >= headerFrac {
-                let isRight = endX >= rect.x + rect.width / 2
-                session.handleKey(isRight ? .right : .left)
-            }
+            if dy < 0 { session.openMenu() } else { hudVisibleUntil = 0 }
             dirty = true
             return
         }

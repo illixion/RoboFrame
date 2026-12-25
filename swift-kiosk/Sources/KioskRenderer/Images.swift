@@ -521,24 +521,32 @@ final class TextSetter {
     /// The settings menu as one panel: a title, then each row's label on the
     /// left and value on the right under its section's heading, the selected
     /// row highlighted, and the keys to use along the bottom.
-    func menu(title: String, subtitle: String, rows: [KioskMenuRow], footer: String, scale: Double) -> RGBAImage? {
-        func px(_ value: Double) -> Int { max(1, Int((value * scale).rounded())) }
-        let textSize = px(30), headingSize = px(20), titleSize = px(40)
+    /// Geometry of the menu panel at 1080p scale 1 (multiply by scale), shared
+    /// with the renderer's hit testing.
+    struct MenuGeometry {
+        static let width = 980, padding = 36, titleH = 64, tabH = 60, rowH = 64, footerH = 56
+        static func height(rows: Int, hasTabs: Bool) -> Int { padding * 2 + titleH + (hasTabs ? tabH + 12 : 0) + rows * rowH + footerH }
+    }
+
+    func menu(title: String, subtitle: String, tabs: [String] = [], activeTab: Int = 0, rows: [KioskMenuRow], footer: String, scale: Double) -> RGBAImage? {
+        func px(_ value: Int) -> Int { max(1, Int((Double(value) * scale).rounded())) }
+        let textSize = px(30), headingSize = px(20), titleSize = px(40), tabSize = px(24)
         let white = SDL_Color(r: 240, g: 240, b: 240, a: 255)
         let dim = SDL_Color(r: 160, g: 160, b: 160, a: 255)
         let accent = SDL_Color(r: 138, g: 180, b: 248, a: 255)
-        let width = px(980), padding = px(36), rowHeight = px(46), headingHeight = px(44)
-        let height = padding * 2 + px(64) + rows.reduce(0) { $0 + rowHeight + ($1.section != nil ? headingHeight : 0) } + px(56)
+        let width = px(MenuGeometry.width), padding = px(MenuGeometry.padding), rowHeight = px(MenuGeometry.rowH)
+        let height = px(MenuGeometry.height(rows: rows.count, hasTabs: !tabs.isEmpty))
         guard let panel = SDL_CreateRGBSurfaceWithFormat(0, Int32(width), Int32(height), 32, SDL_PIXELFORMAT_RGBA32.rawValue) else { return nil }
         defer { SDL_FreeSurface(panel) }
         SDL_FillRect(panel, nil, SDL_MapRGBA(panel.pointee.format, 18, 18, 20, 238))
 
-        func blit(_ text: String, size: Int, color: SDL_Color, x: Int, y: Int, rightAligned: Bool = false, height: Int? = nil) {
+        func blit(_ text: String, size: Int, color: SDL_Color, x: Int, y: Int, rightAligned: Bool = false, centeredIn: Int? = nil, height: Int? = nil) {
             guard !text.isEmpty, let surface = line(text, size: size, color: color) else { return }
             defer { SDL_FreeSurface(surface) }
             SDL_SetSurfaceBlendMode(surface, SDL_BLENDMODE_BLEND)
             let w = Int(surface.pointee.w), h = Int(surface.pointee.h)
-            var target = SDL_Rect(x: Int32(rightAligned ? x - w : x), y: Int32(y + ((height ?? h) - h) / 2), w: Int32(w), h: Int32(h))
+            let left = centeredIn.map { x + ($0 - w) / 2 } ?? (rightAligned ? x - w : x)
+            var target = SDL_Rect(x: Int32(left), y: Int32(y + ((height ?? h) - h) / 2), w: Int32(w), h: Int32(h))
             SDL_UpperBlit(surface, nil, panel, &target)
         }
         func fill(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) {
@@ -549,22 +557,28 @@ final class TextSetter {
         var y = padding
         blit(title, size: titleSize, color: white, x: padding, y: y)
         blit(subtitle, size: headingSize, color: dim, x: width - padding, y: y + px(12), rightAligned: true)
-        y += px(64)
-        for row in rows {
-            if let section = row.section {
-                blit(section.uppercased(), size: headingSize, color: accent, x: padding, y: y + px(14))
-                y += headingHeight
+        y += px(MenuGeometry.titleH)
+        if !tabs.isEmpty {
+            let gap = px(8), tabW = (width - 2 * padding - gap * (tabs.count - 1)) / tabs.count, h = px(MenuGeometry.tabH)
+            for (i, tab) in tabs.enumerated() {
+                let x = padding + i * (tabW + gap)
+                let on = i == activeTab
+                fill(x, y, tabW, h, on ? 70 : 44, on ? 90 : 46, on ? 130 : 52, 255)
+                blit(tab, size: tabSize, color: on ? white : dim, x: x, y: y, centeredIn: tabW, height: h)
             }
+            y += h + px(12)
+        }
+        for row in rows {
             if row.isSelected {
-                fill(padding - px(14), y, width - 2 * padding + px(28), rowHeight, 70, 90, 130, 255)
+                fill(padding - px(14), y, width - 2 * padding + px(28), rowHeight, 52, 66, 100, 255)
                 fill(padding - px(14), y, px(5), rowHeight, 138, 180, 248, 255)
             }
+            fill(padding - px(14), y + rowHeight - 1, width - 2 * padding + px(28), 1, 60, 60, 66, 255)
             blit(row.label, size: textSize, color: row.isSelected ? white : SDL_Color(r: 210, g: 210, b: 210, a: 255), x: padding + px(6), y: y, height: rowHeight)
-            let value = row.isSelected && !row.value.isEmpty ? "‹  \(row.value)  ›" : row.value
-            blit(value, size: textSize, color: row.isSelected ? white : accent, x: width - padding - px(6), y: y, rightAligned: true, height: rowHeight)
+            blit(row.isChoice ? row.value + "  ▾" : row.value, size: textSize, color: accent, x: width - padding - px(6), y: y, rightAligned: true, height: rowHeight)
             y += rowHeight
         }
-        blit(footer, size: headingSize, color: dim, x: padding, y: y + px(20))
+        blit(footer, size: headingSize, color: dim, x: padding, y: y + px(18))
         return RGBAImage(surface: panel).roundingCorners(px(18))
     }
 

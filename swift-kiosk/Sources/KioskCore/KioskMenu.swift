@@ -17,6 +17,9 @@ import Foundation
 
 public struct KioskMenuState: Equatable, Sendable {
     public var selection = 0
+    /// The item whose dropdown is open, and the option highlighted in it.
+    public var sheet: Int?
+    public var sheetSelection = 0
     var lastInput: TimeInterval
     public static let timeout: TimeInterval = 30
 }
@@ -28,6 +31,20 @@ public struct KioskMenuRow: Equatable, Sendable {
     public let label: String
     public let value: String
     public let isSelected: Bool
+    /// Opens a dropdown when tapped (drawn with a ▾).
+    public let isChoice: Bool
+
+    public init(section: String?, label: String, value: String, isSelected: Bool, isChoice: Bool) {
+        self.section = section; self.label = label; self.value = value; self.isSelected = isSelected; self.isChoice = isChoice
+    }
+}
+
+/// An open dropdown, as the renderer draws it.
+public struct KioskMenuSheet: Equatable, Sendable {
+    public let title: String
+    public let options: [String]
+    public let current: Int
+    public let selection: Int
 }
 
 enum KioskMenuItem: CaseIterable {
@@ -94,7 +111,93 @@ extension KioskSession {
     public var menuRows: [KioskMenuRow] {
         let selection = menu?.selection ?? -1
         return KioskMenuItem.allCases.enumerated().map { index, item in
-            KioskMenuRow(section: item.section, label: item.label, value: value(of: item), isSelected: index == selection)
+            KioskMenuRow(section: item.section, label: item.label, value: value(of: item), isSelected: index == selection, isChoice: choices(for: item) != nil)
+        }
+    }
+
+    public var menuSheet: KioskMenuSheet? {
+        guard let menu, let index = menu.sheet, let list = choices(for: KioskMenuItem.allCases[index]) else { return nil }
+        return KioskMenuSheet(title: KioskMenuItem.allCases[index].label, options: list.labels, current: list.current, selection: menu.sheetSelection)
+    }
+
+    /// A tap on menu row `index`: selects it, then toggles it, runs it, or
+    /// opens its dropdown. Never steps a value, so a stray touch can't scroll.
+    /// Moves the selection without acting, e.g. to switch tabs.
+    public func menuSelect(row index: Int) {
+        guard var state = menu, state.sheet == nil, KioskMenuItem.allCases.indices.contains(index) else { return }
+        state.selection = index
+        state.lastInput = now
+        menu = state
+        onChange?()
+    }
+
+    @discardableResult
+    public func menuTap(row index: Int) -> String? {
+        let t = menuTapInner(index); if let t { toast(t) }; return t
+    }
+    private func menuTapInner(_ index: Int) -> String? {
+        guard var state = menu, state.sheet == nil, KioskMenuItem.allCases.indices.contains(index) else { return nil }
+        state.lastInput = now
+        state.selection = index
+        let item = KioskMenuItem.allCases[index]
+        if let list = choices(for: item) {
+            state.sheet = index
+            state.sheetSelection = list.current
+            menu = state
+            onChange?()
+            return nil
+        }
+        menu = state
+        return activate(item)
+    }
+
+    /// A tap on option `option` of the open dropdown, or outside it (nil).
+    @discardableResult
+    public func menuSheetTap(option: Int?) -> String? {
+        let t = menuSheetTapInner(option); if let t { toast(t) }; return t
+    }
+    private func menuSheetTapInner(_ option: Int?) -> String? {
+        guard var state = menu, let index = state.sheet else { return nil }
+        state.lastInput = now
+        state.sheet = nil
+        menu = state
+        var toast: String?
+        if let option, let list = choices(for: KioskMenuItem.allCases[index]), list.labels.indices.contains(option) {
+            toast = list.apply(option)
+        }
+        onChange?()
+        return toast
+    }
+
+    /// Dropdown options for items that pick one of several values.
+    private func choices(for item: KioskMenuItem) -> (labels: [String], current: Int, apply: (Int) -> String?)? {
+        switch item {
+        case .interval:
+            let list = KioskMenuItem.intervals
+            return (list.map { Self.duration($0) }, list.firstIndex(of: config.intervalMs / 1_000) ?? 0, { [self] i in
+                update("interval", .number(Double(list[i] * 1_000))) { $0.intervalMs = list[i] * 1_000 }; return nil })
+        case .transition:
+            let list = KioskMenuItem.transitions
+            return (list.map { $0 == 0 ? "Cut" : Self.decimal($0) + " s" }, list.firstIndex(of: config.transitionDuration) ?? 0, { [self] i in
+                update("transitionMs", .number((list[i] * 1_000).rounded())) { $0.transitionDuration = list[i] }; return nil })
+        case .brightness:
+            let list = Array(stride(from: 10, through: 100, by: 10))
+            return (list.map { "\($0) %" }, list.firstIndex(of: config.brightness) ?? 0, { [self] i in setBrightness(list[i]); return nil })
+        case .textZoom:
+            let list = [70, 80, 90, 100, 110, 120, 140, 160, 180, 200, 250]
+            return (list.map { "\($0) %" }, list.firstIndex(of: config.textZoom) ?? 3, { [self] i in setTextZoom(list[i]); return nil })
+        case .nightLight:
+            let list: [KioskNightLight?] = [nil] + KioskNightLight.presets
+                + (config.nightLight.map { KioskNightLight.presets.contains($0) ? [] : [$0] } ?? [])
+            return (list.map { $0?.label ?? "Off" }, list.firstIndex(of: config.nightLight) ?? 0, { [self] i in
+                update(["nightLightStart": .string(list[i]?.startText ?? "off"), "nightLightEnd": .string(list[i]?.endText ?? "off")]) { $0.nightLight = list[i] }
+                return nil })
+        case .tagList:
+            guard !tagLists.isEmpty else { return nil }
+            return (tagLists.enumerated().map { "\($0.offset): " + $0.element.joined(separator: " ") }, currentList, { [self] i in
+                endHold(resume: false); setTagList(i); currentList = i; return nil })
+        default:
+            return nil
         }
     }
 
@@ -102,6 +205,23 @@ extension KioskSession {
     func menuKey(_ key: KioskKey) -> String? {
         guard var state = menu else { return nil }
         state.lastInput = now
+        if state.sheet != nil {
+            switch key {
+            case .up, .character("2", false): state.sheetSelection = max(0, state.sheetSelection - 1)
+            case .down, .character("8", false): state.sheetSelection += 1
+            case .enter, .character(" ", false), .character("5", false):
+                menu = state
+                return menuSheetTapInner(state.sheetSelection)
+            case .escape, .backspace, .left, .character("4", false): state.sheet = nil
+            default: break
+            }
+            if let index = state.sheet, let count = choices(for: KioskMenuItem.allCases[index])?.labels.count {
+                state.sheetSelection = min(state.sheetSelection, count - 1)
+            }
+            menu = state
+            onChange?()
+            return nil
+        }
         let items = KioskMenuItem.allCases
         let item = items[state.selection]
         switch key {
