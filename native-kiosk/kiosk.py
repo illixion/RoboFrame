@@ -367,6 +367,14 @@ class Connection:
 
 # ---------- image fetch ----------------------------------------------------
 
+def video_max_seconds(cfg):
+    """The most of one clip this kiosk plays: what /get is asked to trim to,
+    and what slideshowConfig tells the server to dwell for at most."""
+    if cfg["vcodec"] == "h264" and cfg["interval"] > 0:
+        return math.ceil((cfg["interval"] / 1000) * 1.5)
+    return None
+
+
 def _read_capped(response, limit):
     """Read a streamed response body, refusing anything past `limit` bytes
     so a misbehaving server can't balloon the kiosk's memory."""
@@ -485,6 +493,11 @@ class Fetcher:
             params["bright"] = "1"
         if self.cfg.get("wallpaper"):
             params["wallpaper"] = "1"
+        # An animated post answers here as an mp4: repeat a short one and trim
+        # a long one to what this kiosk plays, as for a video post.
+        max_seconds = video_max_seconds(self.cfg)
+        if max_seconds:
+            params["loopfor"] = params["vmaxsec"] = str(max_seconds)
         return f"{self.cfg['http_base']}/get?{urllib.parse.urlencode(params)}"
 
     def _loop(self):
@@ -835,13 +848,6 @@ class Kiosk:
     def _on_ws(self, msg):
         self.frame_q.put(msg)
 
-    def _video_max_seconds(self):
-        # The most of one video this kiosk plays: what /get is asked to trim
-        # to, and what slideshowConfig tells the server to dwell for at most.
-        if self.cfg["vcodec"] == "h264" and self.cfg["interval"] > 0:
-            return math.ceil((self.cfg["interval"] / 1000) * 1.5)
-        return None
-
     def _send_slideshow_config(self):
         w, h = self.size
         # Advertise the raw aspect ratio (width/height); the server expands it
@@ -862,7 +868,7 @@ class Kiosk:
                 "convert": True,
                 "lowmem": bool(self.cfg.get("lowmem", False)),
                 "modTags": self.cfg["mod_tags"],
-                "videoMaxSeconds": self._video_max_seconds(),
+                "videoMaxSeconds": video_max_seconds(self.cfg),
             },
         })
 
@@ -1396,7 +1402,7 @@ class Kiosk:
         if self.cfg["vcodec"]:
             params["vcodec"] = self.cfg["vcodec"]
             params["vmaxh"] = str(self.cfg["video_max_height"])
-            max_seconds = self._video_max_seconds()
+            max_seconds = video_max_seconds(self.cfg)
             if max_seconds:
                 params["vmaxsec"] = str(max_seconds)
         return f"{self.cfg['http_base']}/get?{urllib.parse.urlencode(params)}"

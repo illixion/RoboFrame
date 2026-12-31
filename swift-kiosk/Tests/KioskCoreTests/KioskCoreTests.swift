@@ -74,15 +74,6 @@ struct KioskConfigTests {
     }
 }
 
-@Suite("Kiosk media loading")
-struct KioskMediaLoadingTests {
-
-    @Test("The media session notices a dead connection within the server's readiness timeout")
-    func stillTimeout() {
-        #expect(KioskMediaProvider.makeSession().configuration.timeoutIntervalForRequest == 15)
-    }
-}
-
 @Suite("Kiosk media URLs")
 @MainActor
 struct KioskMediaURLTests {
@@ -96,7 +87,7 @@ struct KioskMediaURLTests {
     func still() throws {
         let config = KioskConfig(webSocketURL: URL(string: "ws://s:3123/rpc/ws")!, accessToken: "t", deviceId: "d", bright: true)
         let url = try provider(config).stillURL(for: RoboFramePost(id: 5, ext: "jxl"))
-        #expect(url?.absoluteString == "http://s:3123/get?id=5&record=1&width=1920&height=1080&convert=1&lowmem=1&bright=1&deviceId=d&token=t")
+        #expect(url?.absoluteString == "http://s:3123/get?id=5&record=1&width=1920&height=1080&convert=1&lowmem=1&bright=1&loopfor=23&vmaxsec=23&deviceId=d&token=t")
     }
 
     @Test("Videos ask for the capped H.264 transcode and nothing else")

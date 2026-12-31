@@ -9,10 +9,10 @@
  (`convert`, `lowmem`), which the Pi decodes in hardware. Video posts aren't
  fetched at all: the player streams them from the URL, as the H.264 transcode
  VideoCore can decode. An animated post comes back from the stills path as an
- mp4 (the response's Content-Type is the only signal), so it is handed to the
- player the same way, from its still URL; the server keeps that variant
- cached, so the second fetch is a cache hit, and it asks without `record`,
- since the first fetch already counted the view.
+ mp4, streamed while it encodes (the response's Content-Type is the only
+ signal), so at its headers it is handed to the player the same way, from its
+ still URL. The player joins the running encode, or gets the cached file, and
+ asks without `record`, since the first fetch already counted the view.
  */
 
 import Foundation
@@ -43,7 +43,7 @@ public enum KioskMediaError: Error, CustomStringConvertible {
 public final class KioskMediaProvider: RAVESlideshowContentProvider {
     public private(set) var endpoint: RoboFrameEndpoint
     private var config: KioskConfig
-    private let session: URLSession
+    private let loader: KioskStillLoader.Handle
     private let logger: any RAVENetLogger
     /// How long a still's request may go without a byte. A connection that
     /// died without closing is only noticed by this running out, and until
@@ -52,23 +52,17 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     /// render isn't lost: the retry joins the server's render in progress.
     nonisolated static let stillTimeout: TimeInterval = 15
 
-    /// The timeout is the session's: Linux's URLSession ignores a request's own.
-    public nonisolated static func makeSession() -> URLSession {
-        let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = stillTimeout
-        return URLSession(configuration: configuration)
-    }
     private var screen: (width: Int, height: Int)
     /// How long a video post is shown for when it is shorter than that, in
     /// seconds: the engine's dwell. The server lengthens a shorter clip to
     /// cover it (with headroom), so a looping player never wraps in that time.
     private var dwell: TimeInterval
 
-    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = KioskMediaProvider.makeSession(), logger: any RAVENetLogger = RAVENetOSLogger(subsystem: "roboframe.kiosk", category: "media")) {
+    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, logger: any RAVENetLogger = RAVENetOSLogger(subsystem: "roboframe.kiosk", category: "media")) {
         self.endpoint = endpoint
         self.logger = logger
         self.config = config
-        self.session = session
+        self.loader = KioskStillLoader.Handle(timeout: Self.stillTimeout)
         self.screen = (config.screenWidth, config.screenHeight)
         self.dwell = TimeInterval(config.intervalMs) / 1_000
     }
@@ -118,15 +112,13 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
             return .video(url: url, hlsURL: nil)
         }
         guard let url = stillURL(for: post) else { throw KioskMediaError.badURL }
-        let (data, response) = try await session.data(from: url)
-        let http = response as? HTTPURLResponse
-        if let status = http?.statusCode, status != 200 { throw KioskMediaError.status(status) }
-        guard data.count <= config.maxMediaBytes else { throw KioskMediaError.tooLarge(data.count) }
-        if http?.value(forHTTPHeaderField: "Content-Type")?.lowercased().hasPrefix("video/") == true {
+        switch try await loader.load(url, maxBytes: config.maxMediaBytes) {
+        case .still(let data):
+            return .still(data: data, displayURL: url)
+        case .video:
             guard let playerURL = stillURL(for: post, record: false) else { throw KioskMediaError.badURL }
             return .video(url: playerURL, hlsURL: nil)
         }
-        return .still(data: data, displayURL: url)
     }
 
     public func displayURL(for item: RAVESlideshowItem) -> URL? {
@@ -134,6 +126,8 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     }
 
     /// `/get` for a still, sized to the screen. Recorded as a view by default.
+    /// An animated post answers here too, so the clip's length goes along, as
+    /// it does for a video: repeated or trimmed to what this kiosk plays.
     public func stillURL(for post: RoboFramePost, record: Bool = true) -> URL? {
         endpoint.mediaURL(postID: post.id, options: RoboFrameMediaOptions(
             record: record,
@@ -142,7 +136,9 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
             convert: true,
             lowmem: config.lowmem,
             bright: config.bright,
-            wallpaper: config.wallpaper
+            wallpaper: config.wallpaper,
+            videoLoopFor: videoMaxSeconds,
+            videoMaxSeconds: videoMaxSeconds
         ))
     }
 
