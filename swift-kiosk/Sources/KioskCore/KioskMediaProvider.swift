@@ -50,14 +50,21 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     /// then nothing newer loads, so it matches the server's readiness timeout
     /// rather than URLSession's 60 seconds. A variant that takes longer to
     /// render isn't lost: the retry joins the server's render in progress.
-    static let stillTimeout: TimeInterval = 15
+    nonisolated static let stillTimeout: TimeInterval = 15
+
+    /// The timeout is the session's: Linux's URLSession ignores a request's own.
+    public nonisolated static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = stillTimeout
+        return URLSession(configuration: configuration)
+    }
     private var screen: (width: Int, height: Int)
     /// How long a video post is shown for when it is shorter than that, in
     /// seconds: the engine's dwell. The server lengthens a shorter clip to
     /// cover it (with headroom), so a looping player never wraps in that time.
     private var dwell: TimeInterval
 
-    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = .shared, logger: any RAVENetLogger = RAVENetOSLogger(subsystem: "roboframe.kiosk", category: "media")) {
+    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = KioskMediaProvider.makeSession(), logger: any RAVENetLogger = RAVENetOSLogger(subsystem: "roboframe.kiosk", category: "media")) {
         self.endpoint = endpoint
         self.logger = logger
         self.config = config
@@ -111,7 +118,7 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
             return .video(url: url, hlsURL: nil)
         }
         guard let url = stillURL(for: post) else { throw KioskMediaError.badURL }
-        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: Self.stillTimeout))
+        let (data, response) = try await session.data(from: url)
         let http = response as? HTTPURLResponse
         if let status = http?.statusCode, status != 200 { throw KioskMediaError.status(status) }
         guard data.count <= config.maxMediaBytes else { throw KioskMediaError.tooLarge(data.count) }
