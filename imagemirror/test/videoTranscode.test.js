@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { PassThrough } = require('stream');
-const { createVideoTranscoder, fitsRaw, fitSize, bitrateTier } = require('../lib/videoTranscode');
+const { createVideoTranscoder, drainedOrClosed, fitsRaw, fitSize, bitrateTier } = require('../lib/videoTranscode');
 
 const quietLog = { log() {}, warn() {}, error() {} };
 
@@ -33,6 +33,17 @@ function fakeRes() {
     res.on('data', (d) => res.chunks.push(d));
     return res;
 }
+
+test('waiting for a slow client leaves no listeners behind', async () => {
+    const res = new PassThrough();
+    const before = { drain: res.listenerCount('drain'), close: res.listenerCount('close') };
+    for (let i = 0; i < 50; i += 1) {
+        const waited = drainedOrClosed(res);
+        res.emit(i % 2 ? 'drain' : 'close');
+        await waited;
+    }
+    assert.deepEqual({ drain: res.listenerCount('drain'), close: res.listenerCount('close') }, before);
+});
 
 test('unusable ffmpeg -> unavailable, never throws', async () => {
     const t = createVideoTranscoder({

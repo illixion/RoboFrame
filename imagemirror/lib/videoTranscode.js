@@ -534,7 +534,7 @@ function createVideoTranscoder({
           }
           pos += bytesRead;
           if (!res.write(bytesRead === len ? buf : buf.subarray(0, bytesRead))) {
-            await new Promise((r) => { res.once('drain', r); res.once('close', r); });
+            await drainedOrClosed(res);
           }
           continue;
         }
@@ -917,4 +917,19 @@ function createVideoTranscoder({
   };
 }
 
-module.exports = { createVideoTranscoder, fitsRaw, fitSize, bitrateTier };
+// Resolves when `res` can take more, or is gone. Both listeners come off
+// either way: a slow client drains once per buffer, so a listener left behind
+// each time piles up for as long as the stream lasts.
+function drainedOrClosed(res) {
+  return new Promise((resolve) => {
+    const done = () => {
+      res.removeListener('drain', done);
+      res.removeListener('close', done);
+      resolve();
+    };
+    res.on('drain', done);
+    res.on('close', done);
+  });
+}
+
+module.exports = { createVideoTranscoder, drainedOrClosed, fitsRaw, fitSize, bitrateTier };
