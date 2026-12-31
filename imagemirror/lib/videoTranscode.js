@@ -46,9 +46,11 @@
 // capped request (a decoder-limited client) gets a 503 rather than the raw
 // file, an uncapped one falls back to raw.
 //
-// The same encode path serves animated posts: an animated JXL, converted to
-// APNG by the caller, rides through `animatedToMp4` to a short looping mp4,
-// so the slideshow's animated content and its video posts share one encoder.
+// An animated JPEG XL is a source like any other. ffmpeg can't read one, so
+// `jxlFrames` (lib/jxlFrames.js) decodes it frame by frame into ffmpeg's
+// stdin; streaming, caps, trimming, repeating, HLS, MJPEG and the cache are the
+// same code as for a video post. Without that decoder the caller falls back to
+// `animatedToMp4`, which takes a whole APNG and returns a whole mp4.
 //
 // The cache directory is `cachePath`. It is created on demand only when its
 // parent exists, so a cache on an external volume that isn't mounted is
@@ -58,7 +60,9 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { Writable } = require('stream');
+const { EventEmitter } = require('events');
+const { PassThrough, Writable } = require('stream');
+const { outputRate } = require('./jxlFrames');
 
 // Cache entries carry the target height and fps cap so requests with
 // different budgets (a kiosk's 720p30 vs Hypnos's original 0p0fps)
@@ -155,6 +159,7 @@ function createVideoTranscoder({
   ffmpegPath = 'ffmpeg',
   ffprobePath = null,
   maxConcurrent = 2,
+  jxlFrames = null,
   log = console,
 } = {}) {
   const probeBin = ffprobePath
@@ -236,6 +241,16 @@ function createVideoTranscoder({
     active -= 1;
   }
 
+  // Take a slot as soon as there is one, or give up (false) once `cancelled`
+  // says the client left. For clients that have no use for a "busy" answer.
+  async function waitForSlot(cancelled) {
+    while (!acquireSlot()) {
+      if (cancelled()) return false;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return true;
+  }
+
   // Take a slot, preempting the youngest orphan (least work lost) if all are
   // held. Returns false when every slot serves a live viewer.
   function acquireSlot() {
@@ -264,6 +279,7 @@ function createVideoTranscoder({
   // cap conservatively".
   function probeSource(id, filePath) {
     if (sourceInfoCache.has(id)) return Promise.resolve(sourceInfoCache.get(id));
+    if (/\.jxl$/i.test(filePath)) return probeJxl(id, filePath);
     return new Promise((resolve) => {
       const fp = spawn(probeBin, [
         '-v', 'error',
@@ -310,6 +326,93 @@ function createVideoTranscoder({
     });
   }
 
+  // The same description for a JPEG XL. `piped` marks a source whose frames
+  // are decoded into ffmpeg's stdin; a still isn't one. null when jxlFrames
+  // can't read it, which is not remembered: the decoder may not be built yet.
+  async function probeJxl(id, filePath) {
+    const jxl = jxlFrames ? await jxlFrames.probe(filePath) : null;
+    if (!jxl) return null;
+    const info = {
+      codec: 'jxl', width: jxl.width, height: jxl.height,
+      fps: jxl.rateDen > 0 ? jxl.rateNum / jxl.rateDen : 0,
+      pixFmt: '', rotated: false, squarePixels: true, isoBmff: false, hasAudio: false,
+      duration: jxl.duration, piped: jxl.animated, jxl,
+    };
+    sourceInfoCache.set(id, info);
+    return info;
+  }
+
+  // Whether a post is an animation this transcoder can take as a source: true,
+  // false for a still, null when only djxl can tell.
+  async function isAnimation(id, filePath) {
+    if (!/\.jxl$/i.test(filePath)) return null;
+    const info = await probeSource(id, filePath);
+    return info ? info.piped : null;
+  }
+
+  // The length in ms of an animation already probed (any request for it does
+  // that), 0 for everything else. The library indexes no length for these.
+  function animationDurationMs(id) {
+    const info = sourceInfoCache.get(Number(id));
+    return info && info.piped ? Math.round(info.duration * 1000) : 0;
+  }
+
+  // ffmpeg's arguments for reading a source. An animation arrives on stdin as
+  // raw frames at a constant rate, already repeated and trimmed.
+  function inputArgs(info, filePath, maxFps) {
+    if (!info || !info.piped) return ['-i', filePath];
+    const { num, den } = outputRate(info.jxl, maxFps);
+    return ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-video_size', `${info.width}x${info.height}`,
+      '-framerate', `${num}/${den}`, '-i', 'pipe:0'];
+  }
+
+  // Run ffmpeg, with the frame decoder feeding it for an animation. The two
+  // act as one process: `stdout` is ffmpeg's, `stderr` both, `kill` ends both,
+  // and `close` comes once both are gone, with a failure of either (a decoder
+  // that died halfway leaves ffmpeg a well-formed but truncated clip).
+  function spawnFfmpeg(info, filePath, args, stdio, { maxFps = 0, plays = 1, maxSec = 0 } = {}) {
+    if (!info || !info.piped) return spawn(ffmpegPath, args, { stdio });
+    const proc = new EventEmitter();
+    proc.stdout = stdio[1] === 'pipe' ? new PassThrough() : null;
+    proc.stderr = new PassThrough();
+    let killed = false;
+    let children = [];
+    proc.kill = (signal) => {
+      killed = true;
+      for (const c of children) c.kill(signal);
+    };
+    const exit = (child) => new Promise((resolve) => {
+      child.stderr.on('data', (d) => proc.stderr.write(d));
+      child.on('error', (err) => { proc.stderr.write(`${err.message}\n`); resolve(-1); });
+      child.on('close', (code) => resolve(code === null ? -1 : code));
+    });
+    (async () => {
+      const decoder = await jxlFrames.decode(filePath, { rate: outputRate(info.jxl, maxFps), plays, maxSec });
+      const decoded = exit(decoder);
+      // ffmpeg reads the decoder's pipe itself: a gigabyte of raw frames never
+      // passes through this process. Closing our end lets the decoder notice
+      // when ffmpeg is gone.
+      const ff = spawn(ffmpegPath, args, { stdio: [decoder.stdout, stdio[1], 'pipe'] });
+      decoder.stdout.destroy();
+      const encoded = exit(ff);
+      children = [decoder, ff];
+      if (killed) proc.kill('SIGKILL');
+      if (proc.stdout) ff.stdout.pipe(proc.stdout);
+      const [decodeCode, encodeCode] = await Promise.all([decoded, encoded]);
+      return encodeCode || decodeCode;
+    })().catch((err) => {
+      proc.stderr.write(`${err.message}\n`);
+      return -1;
+    }).then((code) => {
+      // One turn later, so the last stderr has reached its listeners.
+      setImmediate(() => {
+        if (proc.stdout) proc.stdout.end();
+        proc.emit('close', code);
+      });
+    });
+    return proc;
+  }
+
   // How many times a clip is repeated inside one encode so that it lasts at
   // least `loopFor` seconds, 1 for no repeat. A kiosk that loops a short clip
   // with the player seeks back to the start on every wrap, which flushes the
@@ -332,6 +435,7 @@ function createVideoTranscoder({
   // known-geometry, upright, square-pixel source whose codec VT hasn't
   // already refused goes to the GPU.
   function initialPlan(encoder, info) {
+    if (info && info.piped) return 'sw';
     if (encoder !== 'h264_videotoolbox' || !info || !info.width || !info.height) return 'sw';
     if (info.rotated || !info.squarePixels || hwDecodeFailed.has(info.codec)) return 'sw';
     return 'gpu';
@@ -363,7 +467,7 @@ function createVideoTranscoder({
   // maxFps<=0 keeps the native cadence; otherwise resample only an
   // over-budget (or unreadable-rate) source.
   function fpsTargetFor(info, maxFps) {
-    if (maxFps <= 0) return 0;
+    if (maxFps <= 0 || (info && info.piped)) return 0; // piped: already at its rate
     return (info && info.fps > 0 && info.fps <= maxFps + 1) ? 0 : maxFps;
   }
 
@@ -380,10 +484,10 @@ function createVideoTranscoder({
   // software plan forces yuv420p for the encoder.
   // `extraInputs` are further `-i` inputs; they have to sit between the
   // source's input and the output options.
-  function videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat = null, extraInputs = [], plays = 1) {
+  function videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, extraInputs = [], plays = 1, maxFps = 0 } = {}) {
     // `-stream_loop` is an input option: it repeats the source's packets with
     // continuing timestamps, so nothing is decoded twice from a seek.
-    const repeat = plays > 1 ? ['-stream_loop', String(plays - 1)] : [];
+    const repeat = plays > 1 && !(info && info.piped) ? ['-stream_loop', String(plays - 1)] : [];
     const outH = outputHeight(info, maxHeight);
     if (plan === 'gpu') {
       const { width, height } = fitSize(info.width, info.height, maxHeight);
@@ -396,15 +500,15 @@ function createVideoTranscoder({
     }
     return [
       ...(inputFormat ? ['-f', inputFormat] : []),
-      ...repeat, '-i', filePath, ...extraInputs, '-vf', swScaleFilter(maxHeight, fpsTarget),
+      ...repeat, ...inputArgs(info, filePath, maxFps), ...extraInputs, '-vf', swScaleFilter(maxHeight, fpsTarget),
       ...videoCodecArgs(encoder, outH), '-pix_fmt', 'yuv420p',
     ];
   }
 
-  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true, plays = 1, maxSec = 0 } = {}) {
+  function encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat = null, audio = true, plays = 1, maxSec = 0, maxFps = 0 } = {}) {
     return [
       '-hide_banner', '-loglevel', 'error',
-      ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, inputFormat, [], plays),
+      ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { inputFormat, plays, maxFps }),
       '-g', '60',
       ...(audio ? ['-c:a', 'aac', '-b:a', '128k', '-ac', '2'] : ['-an']),
       ...(maxSec > 0 ? ['-t', String(maxSec)] : []),
@@ -424,7 +528,7 @@ function createVideoTranscoder({
     const finalPath = path.join(cachePath, key);
     const job = {
       kind: 'mp4', key, id, finalPath, tempPath: null,
-      state: 'running', flushed: 0, viewers: 0, holdsSlot: true,
+      state: 'running', flushed: 0, playable: false, viewers: 0, holdsSlot: true,
       startedAt: Date.now(), ff: null, waiters: [],
       notify() { const w = job.waiters; job.waiters = []; for (const r of w) r(); },
       waitProgress() { return new Promise((r) => job.waiters.push(r)); },
@@ -449,6 +553,7 @@ function createVideoTranscoder({
           fs.write(fd, chunk, 0, chunk.length, null, (err) => {
             if (!err) {
               job.flushed += chunk.length;
+              if (!job.playable && chunk.includes('moof')) job.playable = true;
               job.notify();
             }
             cb(err);
@@ -456,9 +561,9 @@ function createVideoTranscoder({
         },
         final(cb) { fs.close(fd, () => cb()); },
       });
-      const ff = spawn(ffmpegPath, encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { plays, maxSec }), {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const ff = spawnFfmpeg(info, filePath,
+        encodeArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, { plays, maxSec, maxFps }),
+        ['ignore', 'pipe', 'pipe'], { maxFps, plays, maxSec });
       job.ff = ff;
       let ffErr = '';
       ff.stderr.on('data', (d) => { ffErr += d; });
@@ -559,8 +664,10 @@ function createVideoTranscoder({
 
   // Serve the (id, caps) transcode to `res`: join the running encode, or
   // start one. Resolves false without touching `res` when no slot can be
-  // had; the caller then chooses between a 503 and the raw file.
-  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30, plays = 1, maxSec = 0) {
+  // had; the caller then chooses between a 503 and the raw file. With `patient`
+  // it waits for a slot, and false means the encode failed before its first
+  // picture (or the client left), so the caller can still answer another way.
+  async function stream(req, res, id, filePath, maxHeight = 1080, maxFps = 30, plays = 1, maxSec = 0, { patient = false } = {}) {
     const key = cacheName(id, maxHeight, maxFps, plays, maxSec);
     let job = jobs.get(key);
     if (!job) {
@@ -569,9 +676,22 @@ function createVideoTranscoder({
       const info = await probeSource(id, filePath);
       job = jobs.get(key); // started by a concurrent request during the probes
       if (!job) {
-        if (!acquireSlot()) return false;
-        job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays, maxSec);
+        if (!(patient ? await waitForSlot(() => res.destroyed) : acquireSlot())) return false;
+        job = jobs.get(key);
+        if (job) {
+          active -= 1; // another request for it got a slot first
+        } else {
+          job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays, maxSec);
+        }
       }
+    }
+    if (patient) {
+      // Not an orphan while its first fragment is awaited. The bytes before
+      // that are only the header, which ffmpeg writes for an empty input too.
+      job.viewers += 1;
+      while (job.state === 'running' && !job.playable && !res.destroyed) await job.waitProgress();
+      job.viewers -= 1;
+      if (res.destroyed || (job.state !== 'running' && job.state !== 'done')) return false;
     }
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Content-Disposition', `inline; filename="${id}.mp4"`);
@@ -580,20 +700,35 @@ function createVideoTranscoder({
     return true;
   }
 
+  // Encode an animation into the cache ahead of its viewer. Nobody is watching
+  // yet, so it only uses a slot that is free, and a viewer who needs that slot
+  // takes it. Resolves when the encode ends.
+  async function warm(id, filePath, maxHeight, maxFps, plays = 1, maxSec = 0) {
+    const encoder = await detectEncoder();
+    if (!encoder || !cacheUsable() || cachedFile(id, maxHeight, maxFps, plays, maxSec)) return;
+    const key = cacheName(id, maxHeight, maxFps, plays, maxSec);
+    const info = await probeSource(id, filePath);
+    if (jobs.has(key) || active >= maxConcurrent) return;
+    active += 1;
+    const job = startJob(key, id, filePath, info, encoder, maxHeight, maxFps, plays, maxSec);
+    while (job.state === 'running') await job.waitProgress();
+  }
+
   // Decode args for the ffmpeg jobs whose output isn't H.264 (mjpeg,
   // poster): VT hardware decode with frames copied back to system memory
   // for the software filters/encoder, or a plain software decode.
-  function decodeInputArgs(plan, filePath) {
-    return plan === 'gpu' ? ['-hwaccel', 'videotoolbox', '-i', filePath] : ['-i', filePath];
+  function decodeInputArgs(plan, filePath, info, maxFps = 0) {
+    return plan === 'gpu' ? ['-hwaccel', 'videotoolbox', '-i', filePath] : inputArgs(info, filePath, maxFps);
   }
 
   // Run a file-output ffmpeg job, retrying in software when the GPU decode
-  // attempt fails. Resolves the exit code of the final attempt.
-  async function runFileJob(id, filePath, buildArgs) {
+  // attempt fails. Resolves the exit code of the final attempt. `decode` is
+  // what `spawnFfmpeg` takes for an animation.
+  async function runFileJob(id, filePath, buildArgs, decode = {}) {
     const encoder = await detectEncoder();
     const info = await probeSource(id, filePath);
     const run = (plan) => new Promise((resolve) => {
-      const ff = spawn(ffmpegPath, buildArgs(plan), { stdio: ['ignore', 'ignore', 'pipe'] });
+      const ff = spawnFfmpeg(info, filePath, buildArgs(plan, info), ['ignore', 'ignore', 'pipe'], decode);
       let ffErr = '';
       ff.stderr.on('data', (d) => { ffErr += d; });
       ff.on('error', () => resolve({ code: -1, ffErr }));
@@ -625,12 +760,12 @@ function createVideoTranscoder({
     const tempPath = path.join(cachePath, `.${id}.${process.pid}.${tempCounter++}.part`);
     const scale = `scale=min(iw\\,${opts.w}):min(ih\\,${opts.h})`
       + `:force_original_aspect_ratio=decrease,fps=${opts.fps}`;
-    const job = runFileJob(id, filePath, (plan) => [
+    const job = runFileJob(id, filePath, (plan, info) => [
       '-hide_banner', '-loglevel', 'error',
-      ...decodeInputArgs(plan, filePath), '-t', String(opts.sec),
+      ...decodeInputArgs(plan, filePath, info, opts.fps), '-t', String(opts.sec),
       '-vf', scale, '-an', '-c:v', 'mjpeg', '-q:v', String(opts.q ?? 7),
       '-f', 'mjpeg', '-y', tempPath,
-    ]).then(({ code, ffErr }) => new Promise((resolve) => {
+    ], { maxFps: opts.fps, maxSec: opts.sec }).then(({ code, ffErr }) => new Promise((resolve) => {
       if (code !== 0) {
         fs.unlink(tempPath, () => {});
         log.error(`mjpeg transcode failed for ${id} (ffmpeg exit ${code}): ${ffErr.trim().slice(0, 500)}`);
@@ -679,9 +814,8 @@ function createVideoTranscoder({
     return job;
   }
 
-  // Animated-still → short looping H.264 mp4. Animated JXL posts are
-  // delivered as video to every client that can decode it (the web kiosk's
-  // <video>, native-kiosk's mpv, Hypnos's <img>); this is the encode step.
+  // Animated-still → short looping H.264 mp4, for a host without the
+  // frame-by-frame decoder.
   // `maxHeight`/`maxFps` cap the output — Pi kiosks pass 720/30, clients
   // that want the source geometry (Hypnos) pass 0/0. The caller passes the
   // APNG it already produced from the source via djxl — ffmpeg's apng
@@ -795,10 +929,11 @@ function createVideoTranscoder({
         // copy of the same video with any audio track plays at once. Silent
         // sources get a silent track, cut to the video's length.
         const silent = info && !info.hasAudio;
-        const ff = spawn(ffmpegPath, [
+        const ff = spawnFfmpeg(info, filePath, [
           '-hide_banner', '-loglevel', 'error',
-          ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, null,
-            silent ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'] : []),
+          ...videoPipelineArgs(plan, encoder, filePath, info, maxHeight, fpsTarget, {
+            maxFps, extraInputs: silent ? ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'] : [],
+          }),
           ...(silent ? ['-map', '0:v:0', '-map', '1:a:0', '-shortest'] : []),
           '-g', '60',
           '-c:a', 'aac', '-b:a', silent ? '32k' : '128k', '-ac', '2',
@@ -809,7 +944,7 @@ function createVideoTranscoder({
           '-hls_fmp4_init_filename', 'init.mp4',
           '-hls_segment_filename', path.join(dir, 'seg_%03d.m4s'),
           playlist,
-        ], { stdio: ['ignore', 'ignore', 'pipe'] });
+        ], ['ignore', 'ignore', 'pipe'], { maxFps });
         job.ff = ff;
         let ffErr = '';
         ff.stderr.on('data', (d) => { ffErr += d; });
@@ -912,7 +1047,8 @@ function createVideoTranscoder({
   }
 
   return {
-    available, hasFreeSlot, cachedFile, playsFor, sourceNeedsTranscode, stream,
+    available, hasFreeSlot, cachedFile, playsFor, sourceNeedsTranscode, stream, warm,
+    isAnimation, animationDurationMs,
     mjpeg, poster, animatedToMp4, hls, hlsDir, touchHls, prune, stats,
   };
 }

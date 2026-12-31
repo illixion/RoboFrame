@@ -592,7 +592,7 @@ test('concurrent requests for one video share a single encode; a late joiner get
     const b = fakeRes();
     const bodies = Promise.all([drained(a), drained(b)]);
     const started = [t.stream({}, a, 21, src, 720, 30), t.stream({}, b, 21, src, 720, 30)];
-    await new Promise((r) => setTimeout(r, 50));
+    while (!t.stats().encodes.length) await new Promise((r) => setTimeout(r, 5));
     assert.equal(t.stats().encodes.length, 1, 'one encode for both viewers');
     // Joins after output has started flowing, still from byte 0.
     const late = fakeRes();

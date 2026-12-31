@@ -30,7 +30,7 @@ const { buildWeatherPayload, supportedForecasts } = require('./weather');
 
 const AUDIO_ACTIONS = new Set(['playAudio', 'stopAudio']);
 
-function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, expandBlockedTags }) {
+function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuffle, incrementDisplayCount, imageCache, prefetcher, prefetchVariant, getAnimationDurationMs, expandBlockedTags }) {
     const srv = config.server || {};
     const ha = srv.ha || {};
     const mqttCfg = srv.mqtt || {};
@@ -397,6 +397,7 @@ function setupBroker({ server, tlsServer, app, config, dataPath, search, reshuff
         prefetcher,
         imageCache,
         prefetchVariant,
+        getAnimationDurationMs,
         getRatioWindow: () => ratioWindow,
         getSharedTags: () => sharedTags,
         getReadyTimeout: () => readyTimeout,

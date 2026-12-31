@@ -84,6 +84,7 @@ function createOrchestrator({
     prefetcher = null,
     imageCache = null,
     prefetchVariant = null,
+    getAnimationDurationMs = null,
     getRatioWindow = null,
     getSharedTags = null,
     getReadyTimeout = null,
@@ -722,7 +723,12 @@ function createOrchestrator({
         // duration in commitCurrent and can be raised by a client's imageReady.
         // Displays that all play a trimmed encode have nothing left to show
         // past the cap, so the dwell doesn't wait out the rest of the clip.
-        const clipMs = Math.min(channel.currentDurationMs || 0, videoCapMs(channel));
+        // An animated post has no indexed length, and what a display reports for
+        // one is the encode's, which may be repeated or still growing; the
+        // server knows the animation's own from having opened it.
+        const lengthMs = (getAnimationDurationMs && getAnimationDurationMs(channel.currentId))
+            || channel.currentDurationMs || 0;
+        const clipMs = Math.min(lengthMs, videoCapMs(channel));
         const dwell = Math.max(MIN_INTERVAL_MS, channel.interval, clipMs);
         channel.dwellDeadline = Date.now() + dwell;
         scheduleDwell(channel);
@@ -782,8 +788,11 @@ function createOrchestrator({
                     gif: !!p.gif,
                     width: Number(p.width) || 3840,
                     height: Number(p.height) || 2160,
+                    // What the display trims and repeats clips to; an animated
+                    // post is one.
+                    videoMaxSeconds: Number(p.videoMaxSeconds) || 0,
                 };
-                const sig = `c${v.convert ? 1 : 0}b${v.bright ? 1 : 0}l${v.lowmem ? 1 : 0}g${v.gif ? 1 : 0}w${v.width}h${v.height}`;
+                const sig = `s${v.videoMaxSeconds}c${v.convert ? 1 : 0}b${v.bright ? 1 : 0}l${v.lowmem ? 1 : 0}g${v.gif ? 1 : 0}w${v.width}h${v.height}`;
                 if (seen.has(sig)) continue;
                 seen.add(sig);
                 variantList.push(v);

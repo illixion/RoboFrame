@@ -20,6 +20,7 @@ const { createImageCache } = require('./lib/imageCache');
 const { createPrefetcher } = require('./lib/prefetcher');
 const { createComputeLimiter } = require('./lib/computeLimiter');
 const { createVideoTranscoder } = require('./lib/videoTranscode');
+const { createJxlFrames } = require('./lib/jxlFrames');
 const { rewriteHlsPlaylist } = require('./lib/hlsPlaylist');
 const { createSceneProducer } = require('./lib/sceneProducer');
 const { createIngest, IngestError } = require('./lib/ingest');
@@ -82,6 +83,11 @@ const videoTranscoder = createVideoTranscoder({
   maxCacheBytes: pickEnv('VIDEO_CACHE_MAX_BYTES', srv.video?.cacheMaxBytes, 2 * 1024 * 1024 * 1024, { type: 'number' }),
   ffmpegPath: pickEnv('FFMPEG_PATH', srv.video?.ffmpegPath, 'ffmpeg'),
   maxConcurrent: pickEnv('VIDEO_TRANSCODE_CONCURRENCY', srv.video?.transcodeConcurrency, 2, { type: 'number' }),
+  // Decodes animated JPEG XL for the encoder (see lib/jxlFrames.js).
+  jxlFrames: createJxlFrames({
+    binaryPath: pickEnv('JXLFRAMES_PATH', srv.video?.jxlframesPath, ''),
+    threads: pickEnv('JXLFRAMES_THREADS', srv.video?.jxlframesThreads, 0, { type: 'number' }),
+  }),
 });
 
 // Live scene producers (see lib/sceneProducer.js). Kiosks receive scenes
@@ -737,7 +743,7 @@ async function computeVariant({ id, convert, bright, width, height, lowmem, wall
 
   const data = await fs.promises.readFile(fullFilePath);
   if (!animatedMode && isJxl) {
-    animatedMode = await isAnimatedJxl(data);
+    animatedMode = (await videoTranscoder.isAnimation(id, fullFilePath)) ?? await isAnimatedJxl(data);
   }
 
   let finalBuffer = data;
@@ -759,15 +765,10 @@ async function computeVariant({ id, convert, bright, width, height, lowmem, wall
       finalBuffer = await convertToAnimatedGif(data, width, height);
       finalMimeType = 'image/gif';
     } else if (convert || lowmem || h264) {
-      // Animated posts are delivered as video to every client that can decode
-      // it — an H.264 mp4, sharing the video-post encode path (see
-      // lib/videoTranscode.js). lowmem (Pi-class decoders) and convert (the web
-      // kiosk, which can't decode JXL at all) cap it at 720p30; `vcodec=h264`
-      // (Hypnos, which renders it via an <img>) takes the source
-      // resolution/frame rate unless vmaxh/vmaxfps say otherwise.
-      const caps = (!lowmem && !convert && h264)
-        ? { maxHeight: vmaxh, maxFps: vmaxfps }
-        : { maxHeight: 720, maxFps: 30 };
+      // An animated post as an mp4, whole. Requests normally get it streamed
+      // instead (`serveAnimation`); this is for hosts without jxlframes and
+      // for a file it can't decode.
+      const caps = animationCaps({ convert, lowmem, vmaxh, vmaxfps });
       const apng = await jxlToApng(data);
       const mp4 = await videoTranscoder.animatedToMp4(apng, caps);
       if (mp4) {
@@ -806,6 +807,118 @@ async function computeVariant({ id, convert, bright, width, height, lowmem, wall
 
   const ext = MIME_EXT[finalMimeType] || srcExt;
   return { buffer: finalBuffer, mime: finalMimeType, ext, animated: animatedMode };
+}
+
+// Animated posts are delivered as video to every client that can decode it: an
+// H.264 mp4 from the video-post encode path (lib/videoTranscode.js). lowmem
+// (Pi-class decoders) and convert (the web kiosk, which can't decode JXL at
+// all) cap it at 720p30; plain `vcodec=h264` takes the source resolution and
+// frame rate unless vmaxh/vmaxfps say otherwise.
+function animationCaps({ convert, lowmem, vmaxh, vmaxfps }) {
+  return convert || lowmem
+    ? { maxHeight: 720, maxFps: 30 }
+    : { maxHeight: vmaxh, maxFps: vmaxfps };
+}
+
+// `loopfor=<seconds>`: a clip shorter than that is repeated inside the encode
+// until it lasts that long, so a kiosk that loops short clips never has to seek
+// its hardware decoder back to the start (that flush is what wedges a Pi's
+// video firmware). `vmaxsec` ends the encode there. 0 or absent: the clip as
+// it is.
+function clipLength({ loopfor, vmaxsec }) {
+  const max = Number(vmaxsec) || 0;
+  return {
+    loopFor: Math.max(0, Number(loopfor) || 0),
+    maxSec: max > 0 ? Math.min(300, Math.max(1, Math.round(max))) : 0,
+  };
+}
+
+// The MJPEG variant's size, rate and length, from a /get query. The defaults
+// are the PSP kiosk's, and what a `gif` session's animations are warmed at.
+function mjpegOptions({ width, height, fps, vmaxsec }) {
+  const clamp = (v, lo, hi, dflt) => Math.min(hi, Math.max(lo, Number(v) || dflt));
+  return {
+    w: clamp(width, 64, 960, 480),
+    h: clamp(height, 64, 544, 272),
+    fps: clamp(fps, 4, 24, 12),
+    sec: clamp(vmaxsec, 2, 60, 15),
+  };
+}
+
+// An animation's MJPEG goes through the compute limiter: unlike a video's it
+// has no hardware decode.
+function animationMjpeg(id, filePath, opts, priority = 'interactive') {
+  const key = `mjpeg|${id}|${opts.w}x${opts.h}|${opts.fps}|${opts.sec}`;
+  if (priority === 'interactive') computeLimiter.promote(key);
+  return computeLimiter.run(() => videoTranscoder.mjpeg(id, filePath, opts), { priority, key });
+}
+
+// Serve an animated post as video straight from its frames, starting while the
+// rest is still being decoded. False, with `res` untouched, when it isn't one,
+// the client wants another format, or this host can't: the variant pipeline
+// (`computeVariant`) then has it.
+async function serveAnimation(req, res, parts, row) {
+  const mjpeg = req.query.vcodec === 'mjpeg';
+  if (parts.rawanimated || (!mjpeg && (parts.gif || !(parts.convert || parts.lowmem || parts.h264)))) return false;
+  const filePath = resolveFilePath(row.path);
+  if (!filePath || !await videoTranscoder.isAnimation(parts.id, filePath)) return false;
+  if (!await videoTranscoder.available()) return false;
+  const gone = () => res.destroyed || res.headersSent;
+  const record = (ext, variant) => {
+    const range = req.headers.range;
+    if (req.query.record === '0' || (range && !/^bytes=0-/.test(range))) return;
+    history.addEntry({
+      id: parts.id, ext, variant, deviceId: req.query.deviceId ? String(req.query.deviceId) : '',
+    });
+  };
+
+  if (mjpeg) {
+    const file = await animationMjpeg(parts.id, filePath, mjpegOptions(req.query));
+    if (gone()) return true;
+    if (!file) return false;
+    record('mp4', 'convert=1');
+    streamVideo(req, res, file, 'video/x-motion-jpeg', parts.id, 'mjpeg');
+    return true;
+  }
+
+  const { maxHeight, maxFps } = animationCaps(parts);
+  const { loopFor, maxSec } = clipLength(req.query);
+  const plays = await videoTranscoder.playsFor(parts.id, filePath, loopFor);
+  if (gone()) return true;
+  const variant = new URLSearchParams(variantQuery(parts));
+  if (loopFor) variant.set('loopfor', String(loopFor));
+  if (maxSec) variant.set('vmaxsec', String(maxSec));
+  const cached = videoTranscoder.cachedFile(parts.id, maxHeight, maxFps, plays, maxSec);
+  if (cached) {
+    record('mp4', variant.toString());
+    streamVideo(req, res, cached, 'video/mp4', parts.id, 'mp4');
+    return true;
+  }
+  if (await videoTranscoder.stream(req, res, parts.id, filePath, maxHeight, maxFps, plays, maxSec, { patient: true })) {
+    record('mp4', variant.toString());
+    return true;
+  }
+  return gone();
+}
+
+// Have an upcoming post ready before a display asks for it. A still goes
+// through the variant cache, where a /get arriving mid-compute shares the
+// promise; an animation is encoded into the video cache, where a /get joins
+// the running encode.
+async function prefetchVariant(parts) {
+  const row = await lookupPostPath(parts.id);
+  const filePath = row && resolveFilePath(row.path);
+  if (filePath && await videoTranscoder.isAnimation(parts.id, filePath) && await videoTranscoder.available()) {
+    if (parts.gif) return animationMjpeg(parts.id, filePath, mjpegOptions(parts), 'background');
+    if (parts.convert || parts.lowmem) {
+      const { maxHeight, maxFps } = animationCaps(parts);
+      const { loopFor, maxSec } = clipLength({ loopfor: parts.videoMaxSeconds, vmaxsec: parts.videoMaxSeconds });
+      const plays = await videoTranscoder.playsFor(parts.id, filePath, loopFor);
+      return videoTranscoder.warm(parts.id, filePath, maxHeight, maxFps, plays, maxSec);
+    }
+  }
+  return imageCache.getOrCompute(parts, () => computeLimiter.run(() => computeVariant(parts),
+    { priority: 'background', key: imageCache.keyOf(parts) }));
 }
 
 // The /get query that reproduces a variant (everything keyOf keys on but
@@ -983,13 +1096,7 @@ async function processRequestV2(req, res) {
       // file with Content-Length. A failed/absent ffmpeg is a 503 the client
       // treats as "skip this post".
       if (req.query.vcodec === 'mjpeg') {
-        const clamp = (v, lo, hi, dflt) => Math.min(hi, Math.max(lo, Number(v) || dflt));
-        const file = await videoTranscoder.mjpeg(parts.id, filePath, {
-          w: clamp(req.query.width, 64, 960, 480),
-          h: clamp(req.query.height, 64, 544, 272),
-          fps: clamp(req.query.fps, 4, 24, 12),
-          sec: clamp(req.query.vmaxsec, 2, 60, 15),
-        });
+        const file = await videoTranscoder.mjpeg(parts.id, filePath, mjpegOptions(req.query));
         if (cancelled || res.headersSent) return;
         if (file) streamVideo(req, res, file, 'video/x-motion-jpeg', parts.id, 'mjpeg');
         else res.status(503).send('mjpeg transcode unavailable');
@@ -1060,14 +1167,7 @@ async function processRequestV2(req, res) {
         const vmaxfps = req.query.vmaxfps === '0'
           ? 0 : Math.max(1, Number(req.query.vmaxfps) || 30);
         const capped = vmaxh > 0 || vmaxfps > 0;
-        // `loopfor=<seconds>`: a clip shorter than that is repeated inside the
-        // encode until it lasts that long, so a kiosk that loops short clips
-        // never has to seek its hardware decoder back to the start (that
-        // flush is what wedges a Pi's video firmware). Absent or 0: the clip
-        // as it is.
-        const loopFor = Math.max(0, Number(req.query.loopfor) || 0);
-        const rawMaxSec = Number(req.query.vmaxsec) || 0;
-        const maxSec = rawMaxSec > 0 ? Math.min(300, Math.max(1, Math.round(rawMaxSec))) : 0;
+        const { loopFor, maxSec } = clipLength(req.query);
         const plays = loopFor > 0 ? await videoTranscoder.playsFor(parts.id, filePath, loopFor) : 1;
         if (cancelled || res.headersSent) return;
         const cached = videoTranscoder.cachedFile(parts.id, vmaxh, vmaxfps, plays, maxSec);
@@ -1090,6 +1190,9 @@ async function processRequestV2(req, res) {
       streamVideo(req, res, filePath, EXT_MIME[srcExt], parts.id, srcExt);
       return;
     }
+
+    if (await serveAnimation(req, res, parts, row)) return;
+    if (cancelled || res.headersSent) return;
 
     // A viewer is waiting: jump a queued prefetch of this same variant (the
     // cache's single-flight hands us its promise) and run interactive.
@@ -1430,14 +1533,10 @@ async function saveRandomRanks() {
           ecdhCurve: 'X25519:prime256v1',
         }, app)
       : null;
-    // Prefetcher needs to invoke computeVariant through the cache so that a
-    // /get arriving mid-compute shares the same promise.
-    const prefetchVariant = (parts) =>
-      imageCache.getOrCompute(parts, () => computeLimiter.run(() => computeVariant(parts),
-        { priority: 'background', key: imageCache.keyOf(parts) }));
     brokerRef = setupBroker({
       server, tlsServer, app, config, dataPath: DATA_PATH, search, reshuffle, incrementDisplayCount,
       imageCache, prefetcher, prefetchVariant,
+      getAnimationDurationMs: (id) => videoTranscoder.animationDurationMs(id),
       expandBlockedTags: (tags) => expander.expandAll(tags),
     });
     server.listen(PORT, HOST, () => {

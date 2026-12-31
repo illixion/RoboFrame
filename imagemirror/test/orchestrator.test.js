@@ -73,7 +73,7 @@ function withDefaultSession(orch) {
 // `pages` is consumed shared across all channels (the fake search returns
 // the next page on each call regardless of which channel asked). Tests that
 // need per-channel isolation provide explicit pages or override.
-function harness({ tagLists = [['cats']], pages, blockedIds = [], blockedTags = [], readyTimeout = 0, expandBlockedTags } = {}) {
+function harness({ tagLists = [['cats']], pages, blockedIds = [], blockedTags = [], readyTimeout = 0, expandBlockedTags, getAnimationDurationMs } = {}) {
     const broadcasts = [];
     const broadcast = (msg) => broadcasts.push(msg);
     const search = makeFakeSearch(pages || [
@@ -93,6 +93,7 @@ function harness({ tagLists = [['cats']], pages, blockedIds = [], blockedTags = 
         getBlockedTags: () => blockTags,
         ...(expandBlockedTags ? { expandBlockedTags } : {}),
         getReadyTimeout: () => readyTimeout,
+        getAnimationDurationMs,
         incrementDisplayCount: (id) => counted.push(id),
     });
     const orch = withDefaultSession(rawOrch);
@@ -342,6 +343,28 @@ test('videoMaxSeconds caps the dwell at what a trimmed display can play', async 
     orch.notifyImageReady(ws, ch.currentId, 210000);
     const remaining = ch.dwellDeadline - Date.now();
     assert.ok(remaining > 10000 && remaining <= 15000, `dwell is the cap, got ${remaining}`);
+});
+
+test('an animated post dwells by its own length, not by the encode a display reports', async (t) => {
+    const lengths = { 1: 1500, 2: 36900 };
+    const { orch } = harness({
+        pages: [{ results: [{ _id: 1, file_ext: 'jxl' }, { _id: 2, file_ext: 'jxl' }, { _id: 3, file_ext: 'jpg' }], nextCursor: 0 }],
+        getAnimationDurationMs: (id) => lengths[id] || 0,
+    });
+    t.after(() => orch.close());
+    const ws = makeFakeWs();
+    orch.register(ws, { deviceId: 'screen1', interval: 10000 });
+    await tick(); await tick(); await tick();
+    const ch = orch._channels.get('screen1');
+    // A 1.5 s loop repeated to fill 15 s is still a 1.5 s animation.
+    orch.notifyImageReady(ws, 1, 15000);
+    assert.ok(ch.dwellDeadline - Date.now() <= 10000);
+    orch.requestAdvance(ws);
+    await tick(); await tick();
+    // One that is still encoding has no length for the display to report.
+    assert.equal(ch.currentId, 2);
+    orch.notifyImageReady(ws, 2);
+    assert.ok(ch.dwellDeadline - Date.now() > 36000);
 });
 
 test('videoMaxSeconds is ignored while another display on the channel plays clips whole', async (t) => {

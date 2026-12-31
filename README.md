@@ -265,6 +265,8 @@ The merged Node server: image API + WebSocket broker + optional Home Assistant b
 | `IMAGE_CACHE_MAX_BYTES` | `server.cache.maxBytes` | `268435456` | Byte cap of the in-memory variant cache (`/get` outputs, prefetched frames) |
 | `IMAGE_COMPUTE_CONCURRENCY` | `server.cache.computeConcurrency` | `2` | Variant conversions (djxl + sharp on a full-resolution original) in flight at once, across `/get` misses and prefetch. Bounds transient memory; viewers go first and prefetch may use at most `n-1` slots. |
 | `DJXL_PATH` | `server.djxlPath` | `djxl` | Path to the JPEG-XL decoder |
+| `JXLFRAMES_PATH` | `server.video.jxlframesPath` | *(built on demand)* | Frame-by-frame decoder that lets animated JPEG XL stream while it converts. The server compiles it itself (`imagemirror/native/jxlframes.cc`) when a C++ compiler, `pkg-config` and the libjxl headers are there (`brew install jpeg-xl pkgconf`, or `apt install g++ pkg-config libjxl-dev`). Otherwise `djxl` is used and nothing plays until the whole animation is converted. |
+| `JXLFRAMES_THREADS` | `server.video.jxlframesThreads` | half the cores | Threads one animation decode may use |
 | `VIDEO_CACHE_PATH` | `server.video.cachePath` | `imagemirror/video_cache` | Directory for H.264/HLS/mjpeg/poster video variants. Point it at a large disk (an external volume is fine): it's created on demand only when its parent exists, so if the volume isn't mounted transcoding is disabled (capped requests get `503`) instead of the cache landing on the boot disk. |
 | `VIDEO_CACHE_MAX_BYTES` | `server.video.cacheMaxBytes` | `2147483648` | Byte budget for the video cache, pruned oldest-first |
 | `FFMPEG_PATH` | `server.video.ffmpegPath` | `ffmpeg` | ffmpeg binary; `ffprobe` is expected beside it |

@@ -131,7 +131,9 @@ Joins this session to the channel for `deviceId`. Send on every
 
 - `interval` is dwell time in ms (clamped to 2000–3600000).
 - `videoMaxSeconds` is optional. A client that asks `/get` to trim clips
-  (`vmaxsec`) sends the same number here, so the dwell for a video is
+  (`vmaxsec`) sends the same number here, and asks for animated posts with
+  `loopfor` and `vmaxsec` both set to it, which is what the server encodes
+  ahead of time. It also means the dwell for a video is
   `max(interval, min(duration, videoMaxSeconds))` instead of waiting out a
   clip the display has finished playing. The cap applies only when every
   present session on the channel declares one (the largest wins); one session
@@ -168,7 +170,9 @@ Joins this session to the channel for `deviceId`. Send on every
   (see the `/get` notes below); a client that can't decode mp4 and can't
   tell a post is animated before fetching sends `gif:true` on every
   request, and the server returns GIF for animated posts / JPEG for
-  stills, transparently.
+  stills, transparently. If it also sends `vcodec=mjpeg` on `/get`, animated
+  posts come as MJPEG instead, and those are encoded ahead of time at the
+  session's `width`×`height` and the default `fps` (12) and `vmaxsec` (15).
 
 ### `imageReady` (required for slideshow sessions, session-scoped)
 Tell the server the channel's current image is fully on screen.
@@ -579,12 +583,24 @@ with `sessionIds: ["win1", ..., "win10"]`).
   - `convert=1` or `lowmem=1` → **`video/mp4`** (H.264), a short looping
     720p30 clip — the same encode budget as the video posts. Render it
     through a looping `<video>` (or mpv) exactly like a video post.
+    `loopfor=<seconds>` repeats a shorter clip inside the encode until it
+    lasts that long and `vmaxsec=<seconds>` ends it there, as for videos.
   - `vcodec=h264` → **`video/mp4`** (H.264) at the source resolution and
     frame rate (cap with `vmaxh`/`vmaxfps`; `0` = no cap). For clients
     that render H.264 as an animated image (e.g. WebKit's `<img>`).
+  - `vcodec=mjpeg` → **`video/x-motion-jpeg`**, the same silent, capped
+    variant as for a video post (`width`, `height`, `fps`, `vmaxsec`). It wins
+    over `gif=1` and `lowmem=1`, so a client can send all three. A server
+    without the frame decoder below ignores it and answers by the others.
   - `gif=1` → **`image/gif`** (256-color, per-frame timing preserved).
     The opt-out for clients that can't decode mp4 (PSP kiosk).
   - none of the above → **`image/webp`** (animated).
+  The first request for an mp4 is **streamed while it is encoded**: no
+  `Content-Length`, no Range support, headers once the first pictures are
+  ready. A client can hang up at the headers and give the URL to its player,
+  which joins the same encode. Later requests get the finished file, with
+  both. A server without the frame decoder (`jxlframes`) always answers whole,
+  which can take tens of seconds for a long animation.
   Any of the mp4 paths fall back to WebP/GIF when the server has no
   usable H.264 encoder. A single fetch either way, so a client can pass
   its preferred flag on every request without knowing in advance whether

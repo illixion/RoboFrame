@@ -74,7 +74,7 @@ swift-kiosk, on the shared `RoboFrameKit`).
   rendering, intraFont clock overlay). Full WS slideshow session
   (`sessionId "main"`, hand-rolled RFC6455 in `ws.c`): server-pushed
   `playback` ids fetched via `/get?width=480&height=272&lowmem=1`
-  (JPEG via libjpeg-turbo, animated lowmem GIF via giflib, video posts as
+  (JPEG via libjpeg-turbo, video and animated posts as
   silent server-transcoded MJPEG via `/get?vcodec=mjpeg` — see
   imagemirror's lib/videoTranscode.js), `imageReady`
   confirmations, `displayState` → panel off/on through `kdisp.prx` (tiny
@@ -334,13 +334,19 @@ the deadline) is the canary for the wake-advance class of bug.
   the same path the kiosks use. Don't reintroduce
   WebP output without a Pi 3 reproducibility check.
 - **Animated posts are served as video, not an animated image.** Animated
-  JXL/APNG is transcoded to H.264 mp4 (djxl → APNG → ffmpeg,
-  `lib/videoTranscode.js` `animatedToMp4`, sharing `encodeArgs` with the
-  video-post path). Trigger + caps by client:
+  JXL is a source for the video-post encoder: `jxlframes`
+  (`imagemirror/native/jxlframes.cc`, compiled on demand by
+  `lib/jxlFrames.js`) decodes it frame by frame into ffmpeg's stdin, so it
+  streams, trims (`vmaxsec`), repeats (`loopfor`), prefetches (`warm`) and
+  caches on disk like a video (`serveAnimation` in `index.js`). djxl can't do
+  that: it writes nothing until every frame is decoded, in memory. Where
+  `jxlframes` can't be built, djxl → APNG → `animatedToMp4` serves it whole.
+  Trigger + caps by client:
   - `convert=1` / `lowmem=1` → mp4 **720p30** (web + Pi kiosks).
   - `vcodec=h264` → mp4 at **source res/fps** (cap via `vmaxh`/`vmaxfps`,
     `0` = no cap) — for clients that render H.264 as an animated image.
-  - `gif=1` → animated **GIF** (PSP); no flag → animated **WebP**.
+  - `vcodec=mjpeg` → capped **MJPEG** (PSP; wins over the others).
+  - `gif=1` → animated **GIF**; no flag → animated **WebP** (both via djxl).
   - `rawanimated=1` → the **untouched source** (no conversion) — for a client
     that decodes animated formats itself. No shipped client asks for it.
   The response `Content-Type` is the only signal — the post's `ext` stays

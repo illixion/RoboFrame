@@ -192,3 +192,15 @@ test('notifyPresent(true) re-triggers prefetch', async (t) => {
     await tick(); await tick();
     assert.ok(ctx.rec.calls.length > 0, 'prefetch should run after presence on');
 });
+
+test('prefetch carries what the display trims and repeats clips to', async (t) => {
+    const variants = [];
+    const ctx = harness({ prefetchVariant: async (parts) => { variants.push(parts); } });
+    t.after(() => ctx.orch.close());
+    ctx.orch.register(makeFakeWs(), 's', {
+        deviceId: 'kV', interval: 15000, width: 100, height: 100, convert: true, videoMaxSeconds: 23,
+    });
+    await tick(); await tick();
+    for (const c of ctx.rec.calls) await c.run();
+    assert.equal(variants[0].videoMaxSeconds, 23);
+});

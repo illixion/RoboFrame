@@ -1,11 +1,12 @@
 # psp-kiosk — RoboFrame client for the Sony PSP
 
 Native homebrew slideshow client that turns a PSP into a RoboFrame
-display. Fetches server-resized JPEGs (and low-res animated GIFs — the
-`lowmem=1` variant imagemirror builds for animated posts) from
+display. Fetches server-resized JPEGs from
 imagemirror over WiFi, renders double-buffered at vsync with alpha
 crossfades, and overlays a clock from the PSP's RTC. Video posts
-(any container imagemirror indexes) play as silent 12 fps clips:
+(any container imagemirror indexes) and animated posts play as silent 12 fps
+clips (animated posts as low-res GIFs where the server can't decode them
+frame by frame):
 imagemirror transcodes them to capped MJPEG (`/get?vcodec=mjpeg`, 15 s
 max) and the PSP JPEG-decodes each frame on demand at 333 MHz, looping
 until the next advance.
