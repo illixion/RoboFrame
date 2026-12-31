@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import RoboFrameKit
 import Testing
 @testable import KioskCore
@@ -68,6 +71,36 @@ struct KioskConfigTests {
         #expect(throws: KioskConfig.LoadError.self) {
             try KioskConfig.load(path: nil, environment: [:])
         }
+    }
+}
+
+/// Fails every request, keeping the last one.
+private final class FailingURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var last: URLRequest?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.last = request
+        client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+    }
+    override func stopLoading() {}
+}
+
+@Suite("Kiosk media loading")
+@MainActor
+struct KioskMediaLoadingTests {
+
+    @Test("A still's request gives up on a dead connection within the server's readiness timeout, and the failure is thrown")
+    func stillTimeout() async throws {
+        let config = KioskConfig(webSocketURL: URL(string: "ws://s:3123/rpc/ws")!, accessToken: "t", deviceId: "d")
+        let endpoint = try #require(RoboFrameEndpoint(webSocketURL: config.webSocketURL, accessToken: config.accessToken, deviceId: config.deviceId))
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [FailingURLProtocol.self]
+        let provider = KioskMediaProvider(endpoint: endpoint, config: config, session: URLSession(configuration: sessionConfig))
+        await #expect(throws: (any Error).self) {
+            try await provider.loadMedia(for: RoboFramePost(id: 5, ext: "png").slideshowItem, maxResolution: 0)
+        }
+        #expect(FailingURLProtocol.last?.timeoutInterval == 15)
     }
 }
 

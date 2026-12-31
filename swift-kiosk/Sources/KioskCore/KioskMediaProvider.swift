@@ -19,6 +19,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import RAVENet
 import RoboFrameKit
 import RAVESlideshowCore
 
@@ -43,14 +44,22 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     public private(set) var endpoint: RoboFrameEndpoint
     private var config: KioskConfig
     private let session: URLSession
+    private let logger: any RAVENetLogger
+    /// How long a still's request may go without a byte. A connection that
+    /// died without closing is only noticed by this running out, and until
+    /// then nothing newer loads, so it matches the server's readiness timeout
+    /// rather than URLSession's 60 seconds. A variant that takes longer to
+    /// render isn't lost: the retry joins the server's render in progress.
+    static let stillTimeout: TimeInterval = 15
     private var screen: (width: Int, height: Int)
     /// How long a video post is shown for when it is shorter than that, in
     /// seconds: the engine's dwell. The server lengthens a shorter clip to
     /// cover it (with headroom), so a looping player never wraps in that time.
     private var dwell: TimeInterval
 
-    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = .shared) {
+    public init(endpoint: RoboFrameEndpoint, config: KioskConfig, session: URLSession = .shared, logger: any RAVENetLogger = RAVENetOSLogger(subsystem: "roboframe.kiosk", category: "media")) {
         self.endpoint = endpoint
+        self.logger = logger
         self.config = config
         self.session = session
         self.screen = (config.screenWidth, config.screenHeight)
@@ -85,13 +94,24 @@ public final class KioskMediaProvider: RAVESlideshowContentProvider {
     }
 
     public func loadMedia(for item: RAVESlideshowItem, maxResolution: Int) async throws -> RAVESlideshowLoadedMedia {
+        do {
+            return try await load(item)
+        } catch {
+            // Not the error's own text: a URLError's carries the URL, and with it the token.
+            let reason = (error as? KioskMediaError)?.description ?? "\((error as NSError).domain) \((error as NSError).code)"
+            logger.log(.warning, "loading post \(item.id, privacy: .public) failed: \(reason, privacy: .public)")
+            throw error
+        }
+    }
+
+    private func load(_ item: RAVESlideshowItem) async throws -> RAVESlideshowLoadedMedia {
         guard let post = RoboFramePost(slideshowItem: item) else { throw KioskMediaError.badPost }
         if post.isVideo {
             guard let url = videoURL(for: post) else { throw KioskMediaError.badURL }
             return .video(url: url, hlsURL: nil)
         }
         guard let url = stillURL(for: post) else { throw KioskMediaError.badURL }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: Self.stillTimeout))
         let http = response as? HTTPURLResponse
         if let status = http?.statusCode, status != 200 { throw KioskMediaError.status(status) }
         guard data.count <= config.maxMediaBytes else { throw KioskMediaError.tooLarge(data.count) }
